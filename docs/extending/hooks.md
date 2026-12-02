@@ -143,6 +143,8 @@ add_filter( 'safe_publish_source_post_meta', function( array $meta, array $data 
 }, 10, 2 );
 ```
 
+Because the example writes `hero_title` on every import, the field stores empty when the source has no value for it, replacing any value set only on the destination.
+
 ### `safe_publish_import_allowed_meta_keys`
 
 Filter which reserved core meta keys an import may write. The import skips two groups of reserved keys: every key that starts with `safe_publish_` or `_safe_publish_`, which no filter re-enables, and core keys that hold destination state or source-side IDs and paths — `_edit_last`, `_edit_lock`, `_encloseme`, `_pingme`, `_thumbnail_id`, `_wp_attached_file`, `_wp_attachment_backup_sizes`, `_wp_attachment_metadata`, `_wp_desired_post_slug`, `_wp_old_date`, `_wp_old_slug`, `_wp_trash_meta_comments_status`, `_wp_trash_meta_status`, and `_wp_trash_meta_time`. Variants the database treats as the same key, such as `_Thumbnail_ID`, are skipped too. Every other key imports unchanged, underscore-prefixed ones included.
