@@ -103,6 +103,11 @@ final class Acf_Complex_Recipe_Fixture {
 		// Always clear the stash, even when ACF is unavailable to consume it.
 		delete_post_meta( $post_id, self::STASH_KEY );
 
+		// Write the field only on the post type its field group covers.
+		if ( 'post' !== get_post_type( $post_id ) ) {
+			return;
+		}
+
 		$acf = json_decode( (string) $meta_value, true );
 
 		// Replay only the expected fields, each sanitized for its shape. This

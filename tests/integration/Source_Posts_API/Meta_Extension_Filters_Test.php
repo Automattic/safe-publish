@@ -618,6 +618,37 @@ class Meta_Extension_Filters_Test extends Source_Posts_API_Test_Base {
 	}
 
 	/**
+	 * Verifies that the complex recipe clears a stash on a post type its field
+	 * group does not cover, without writing the field there.
+	 */
+	public function test_complex_recipe_skips_other_post_types(): void {
+		// ARRANGE: Register the recipe; create a page.
+		Acf_Complex_Recipe_Fixture::register();
+		$page_id = self::factory()->post->create(
+			array( 'post_type' => 'page' )
+		);
+
+		// ACT: Land a stash holding the expected repeater on the page.
+		add_post_meta(
+			$page_id,
+			Acf_Complex_Recipe_Fixture::STASH_KEY,
+			wp_json_encode(
+				array( 'slides' => array( array( 'caption' => 'A' ) ) )
+			)
+		);
+
+		// ASSERT: The stash is gone, and the field was not written.
+		$this->assertSame(
+			array(),
+			self::stored_values(
+				$page_id,
+				Acf_Complex_Recipe_Fixture::STASH_KEY
+			)
+		);
+		$this->assertSame( array(), Acf_Complex_Recipe_Fixture::$updates );
+	}
+
+	/**
 	 * Verifies that the complex recipe replaces a stash the source sends under
 	 * the stash key with its own, even when the response has no acf object.
 	 */
