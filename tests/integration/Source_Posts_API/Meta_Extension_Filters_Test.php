@@ -808,28 +808,37 @@ class Meta_Extension_Filters_Test extends Source_Posts_API_Test_Base {
 	 */
 	public static function yoast_excluded_key_provider(): array {
 		return array(
-			'exact key'              => array(
+			'exact key'                   => array(
 				'_yoast_wpseo_meta-robots-noindex',
 			),
-			'uppercase key'          => array(
+			'uppercase key'               => array(
 				'_YOAST_WPSEO_META-ROBOTS-NOINDEX',
 			),
-			'key wrapped in tags'    => array(
+			'key wrapped in tags'         => array(
 				'<b>_yoast_wpseo_meta-robots-noindex</b>',
 			),
-			'slashed key'            => array(
+			'slashed key'                 => array(
 				'_yoast_wpseo\\_meta-robots-noindex',
 			),
-			'key with leading space' => array(
+			'key with leading space'      => array(
 				' _yoast_wpseo_meta-robots-noindex',
+			),
+			'key with an accent'          => array(
+				"_y\u{F3}ast_wpseo_meta-robots-noindex",
+			),
+			'key with a wide letter'      => array(
+				"_\u{FF59}oast_wpseo_meta-robots-noindex",
+			),
+			'key with a zero-width space' => array(
+				"_yo\u{200B}ast_wpseo_meta-robots-noindex",
 			),
 		);
 	}
 
 	/**
 	 * Verifies that the Yoast SEO recipe drops an excluded key whatever its
-	 * case, markup, slashes, or surrounding spaces, and imports the allowed
-	 * keys.
+	 * case, markup, slashes, surrounding spaces, or the characters the
+	 * database folds, and imports the allowed keys.
 	 *
 	 * @dataProvider yoast_excluded_key_provider
 	 *
@@ -865,6 +874,98 @@ class Meta_Extension_Filters_Test extends Source_Posts_API_Test_Base {
 		$this->assertSame(
 			'New title',
 			get_post_meta( $post_id, '_yoast_wpseo_title', true )
+		);
+	}
+
+	/**
+	 * Verifies that the Yoast SEO recipe imports an allowed key in a form the
+	 * database folds.
+	 */
+	public function test_yoast_recipe_keeps_folded_allowed_key(): void {
+		// ARRANGE: Register the recipe; import the post.
+		Yoast_Restrict_Recipe_Fixture::register();
+		$post_id = $this->import_source_post(
+			8540,
+			array( 'meta' => array( '_yoast_wpseo_title' => 'Title' ) )
+		);
+
+		// ACT: Re-import with the allowed key's i written with an accent.
+		$this->import_source_post(
+			8540,
+			array(
+				'meta' => array( "_yoast_wpseo_t\u{ED}tle" => 'New title' ),
+			)
+		);
+
+		// ASSERT: The value reached the allowed key.
+		$this->assertSame(
+			array( 'New title' ),
+			self::stored_values( $post_id, '_yoast_wpseo_title' )
+		);
+	}
+
+	/**
+	 * Verifies that the Yoast SEO recipe drops a key the database fails to
+	 * compare, so a failed query cannot let an excluded key through.
+	 */
+	public function test_yoast_recipe_drops_key_it_cannot_compare(): void {
+		global $wpdb;
+
+		// ARRANGE: Register the recipe; import the post, then set the
+		// excluded key on the destination copy.
+		Yoast_Restrict_Recipe_Fixture::register();
+		$post_id = $this->import_source_post(
+			8550,
+			array( 'meta' => array( '_yoast_wpseo_title' => 'Title' ) )
+		);
+		update_post_meta( $post_id, '_yoast_wpseo_meta-robots-noindex', '0' );
+
+		// ARRANGE: Make the recipe's comparison query fail.
+		$break      = static fn ( string $query ): string =>
+			str_contains( $query, 'WEIGHT_STRING' ) ? 'SELECT broken(' : $query;
+		add_filter( 'query', $break );
+		$suppressed = $wpdb->suppress_errors( true );
+
+		// ACT: Re-import with the excluded key written with an accent.
+		try {
+			$this->import_source_post(
+				8550,
+				array(
+					'meta' => array(
+						"_y\u{F3}ast_wpseo_meta-robots-noindex" => '1',
+					),
+				)
+			);
+		} finally {
+			$wpdb->suppress_errors( $suppressed );
+			remove_filter( 'query', $break );
+		}
+
+		// ASSERT: The destination's value stands.
+		$this->assertSame(
+			array( '0' ),
+			self::stored_values( $post_id, '_yoast_wpseo_meta-robots-noindex' )
+		);
+	}
+
+	/**
+	 * Verifies that the Yoast SEO recipe keeps a key the database compares,
+	 * when that key is not a Yoast SEO key.
+	 */
+	public function test_yoast_recipe_keeps_other_folded_key(): void {
+		// ARRANGE: Register the recipe.
+		Yoast_Restrict_Recipe_Fixture::register();
+
+		// ACT: Import a post whose meta holds a key with an accent.
+		$post_id = $this->import_source_post(
+			8530,
+			array( 'meta' => array( "h\u{E9}ro_title" => 'Hero' ) )
+		);
+
+		// ASSERT: The key imported.
+		$this->assertSame(
+			array( 'Hero' ),
+			self::stored_values( $post_id, "h\u{E9}ro_title" )
 		);
 	}
 
