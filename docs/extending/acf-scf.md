@@ -150,7 +150,7 @@ add_action( 'added_post_meta', $replay_acf, 10, 4 );
 add_action( 'updated_post_meta', $replay_acf, 10, 4 );
 ```
 
-The replay calls `update_field()` only for the fields you expect, because `update_field()` stores a selector it does not recognize as a plain meta key. The source can send its own `_acf_import_payload` too, so the replay validates every payload it receives. The stash filter runs at the latest priority and writes the stash last, so the replay runs after the source's meta and after the keys that other filters add. When the payload holds no rows for the field, or fails to decode, the field is stored empty.
+The replay calls `update_field()` only for the fields you expect, because `update_field()` stores a selector it does not recognize as a plain meta key. The source can send its own `_acf_import_payload` too, so the replay validates every payload it receives. The stash filter runs at priority `PHP_INT_MAX` and writes the stash last, so the replay runs after the source's meta and after the keys that filters at lower priorities add. When the payload holds no rows for the field, or fails to decode, the field is stored empty.
 
 To adapt the replay, replace `field_650f1a2b3c4d5` with your repeater's field key, replace `'post'` with the post type its field group covers, and include every subfield it defines in each row, sanitized, because ACF keeps a stored subfield that the replayed row omits.
 

@@ -130,7 +130,7 @@ add_filter(
 );
 ```
 
-The filter runs at the latest priority, so it also drops excluded keys that other filters add. Lookups match keys under the `meta_key` column's collation, which can treat `_yóast_wpseo_…` or a key with a zero-width space as the same key, so the filter asks the database to compare any key outside printable ASCII. If that comparison fails, the filter drops the key.
+The filter runs at priority `PHP_INT_MAX`, so it also drops excluded keys that filters at lower priorities add. A filter that another plugin adds at `PHP_INT_MAX` after this one still runs later. Lookups match keys under the `meta_key` column's collation, which can treat `_yóast_wpseo_…` or a key with a zero-width space as the same key, so the filter asks the database to compare any key outside printable ASCII. If that comparison fails, the filter drops the key.
 
 ## Caveats
 
