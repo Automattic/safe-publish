@@ -184,7 +184,7 @@ class Media_Importer {
 		$this->ensure_media_functions_loaded();
 
 		// Download file.
-		$temp_file = download_url( $media_url );
+		$temp_file = $this->http_client->download_file( $media_url );
 
 		if ( is_wp_error( $temp_file ) ) {
 			$this->failed_media[ $media_url ] = true;
