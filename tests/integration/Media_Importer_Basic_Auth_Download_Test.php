@@ -101,7 +101,8 @@ class Media_Importer_Basic_Auth_Download_Test extends WP_UnitTestCase {
 
 	/**
 	 * Verifies that a download sends the credentials only to the connected
-	 * site's host, only when they're configured, and removes its hooks after.
+	 * site's host, never downgraded from https, only when they're configured,
+	 * and removes its hooks after.
 	 *
 	 * @dataProvider download_provider
 	 *
@@ -138,10 +139,55 @@ class Media_Importer_Basic_Auth_Download_Test extends WP_UnitTestCase {
 	 * @return array<string, array{string, bool, bool}>
 	 */
 	public static function download_provider(): array {
+		$http = 'http://source.example.com/wp-content/uploads/a.jpg';
+		$case = 'https://Source.Example.COM/wp-content/uploads/a.jpg';
 		return array(
-			'connected host' => array( self::FILE, true, true ),
-			'other host'     => array( self::CDN . '/a.jpg', true, false ),
-			'no credentials' => array( self::FILE, false, false ),
+			'connected host'  => array( self::FILE, true, true ),
+			'mixed-case host' => array( $case, true, true ),
+			'other host'      => array( self::CDN . '/a.jpg', true, false ),
+			'https to http'   => array( $http, true, false ),
+			'no credentials'  => array( self::FILE, false, false ),
+		);
+	}
+
+	/**
+	 * Verifies that a download compares its scheme with the connected site's,
+	 * in any case: http only for an http site, as the REST requests do.
+	 *
+	 * @dataProvider connected_scheme_provider
+	 *
+	 * @param string $source Connected site URL.
+	 * @param bool   $sends  Whether the http download should send it.
+	 */
+	public function test_download_checks_scheme_against_connected_site(
+		string $source,
+		bool $sends
+	): void {
+		// ARRANGE: Connect the source site as a constant could, unsanitized.
+		$url = 'http://source.example.com/wp-content/uploads/a.jpg';
+		update_option( Options::OPTION_CONNECTED_SITE_URL, $source );
+
+		// ACT: Download the file over http.
+		$file = ( new HTTP_Client() )->download_file( $url );
+
+		// ASSERT: Sent only when expected.
+		$this->assertIsString( $file );
+		wp_delete_file( $file );
+		$sent = isset( $this->headers[ $url ]['Authorization'] );
+		$this->assertSame( $sends, $sent );
+	}
+
+	/**
+	 * Provides connected site URLs for an http download.
+	 *
+	 * @return array<string, array{string, bool}>
+	 */
+	public static function connected_scheme_provider(): array {
+		$http  = 'http://source.example.com';
+		$upper = 'HTTPS://source.example.com';
+		return array(
+			'http site'            => array( $http, true ),
+			'uppercase https site' => array( $upper, false ),
 		);
 	}
 
@@ -176,9 +222,10 @@ class Media_Importer_Basic_Auth_Download_Test extends WP_UnitTestCase {
 	 */
 	public static function redirect_provider(): array {
 		return array(
-			'same host'     => array( self::SOURCE . '/b.jpg', true ),
-			'other host'    => array( self::CDN . '/b.jpg', false ),
-			'https to http' => array( 'http://source.example.com/b', false ),
+			'same host'       => array( self::SOURCE . '/b.jpg', true ),
+			'mixed-case host' => array( 'https://SOURCE.example.com/b', true ),
+			'other host'      => array( self::CDN . '/b.jpg', false ),
+			'https to http'   => array( 'http://source.example.com/b', false ),
 		);
 	}
 

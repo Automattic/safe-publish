@@ -60,7 +60,7 @@ final class HTTP_Client {
 	 *
 	 * @var array{
 	 *     url: string,
-	 *     host: string|null,
+	 *     host: string,
 	 *     https: bool,
 	 *     headers: array<string, string>
 	 * }|null
@@ -414,7 +414,8 @@ final class HTTP_Client {
 	 * Downloads a file using the WordPress core function.
 	 *
 	 * Sends the configured Basic Auth credentials when the file is on the
-	 * connected site's host, as the REST requests do.
+	 * connected site's host, as the REST requests do, unless the file URL
+	 * downgrades from the connected site's https.
 	 *
 	 * @param string $url File URL.
 	 * @return string|WP_Error Path to downloaded file on success, WP_Error on failure.
@@ -423,9 +424,11 @@ final class HTTP_Client {
 		$creds     = Auth_Credential_Provider::get_credentials();
 		$auth      = VIP_Safe_Auth::get_basic_auth( $creds );
 		$connected = Options::get_connected_site_url_with_path();
-		$host      = wp_parse_url( $url, PHP_URL_HOST );
-		$same_host = wp_parse_url( $connected, PHP_URL_HOST ) === $host;
-		if ( ! $same_host || ! isset( $auth['headers'] ) ) {
+		$host      = self::get_host( $url );
+		$https     = 'https' === self::get_scheme( $url );
+		$same_host = self::get_host( $connected ) === $host;
+		$downgrade = 'https' === self::get_scheme( $connected ) && ! $https;
+		if ( ! $same_host || $downgrade || ! isset( $auth['headers'] ) ) {
 			return download_url( $url );
 		}
 
@@ -434,7 +437,7 @@ final class HTTP_Client {
 		$this->download_auth = array(
 			'url'     => $url,
 			'host'    => $host,
-			'https'   => 'https' === wp_parse_url( $url, PHP_URL_SCHEME ),
+			'https'   => $https,
 			'headers' => $auth['headers'],
 		);
 
@@ -483,11 +486,31 @@ final class HTTP_Client {
 			return;
 		}
 
-		$host      = wp_parse_url( $to, PHP_URL_HOST );
-		$scheme    = wp_parse_url( $to, PHP_URL_SCHEME );
+		$host      = self::get_host( $to );
+		$scheme    = self::get_scheme( $to );
 		$downgrade = $this->download_auth['https'] && 'https' !== $scheme;
 		if ( $downgrade || $this->download_auth['host'] !== $host ) {
 			unset( $headers['Authorization'] );
 		}
+	}
+
+	/**
+	 * Returns a URL's host in lowercase, since hosts are case-insensitive.
+	 *
+	 * @param string $url URL.
+	 * @return string Lowercase host, or '' when the URL has none.
+	 */
+	private static function get_host( string $url ): string {
+		return strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
+	}
+
+	/**
+	 * Returns a URL's scheme in lowercase, since schemes are case-insensitive.
+	 *
+	 * @param string $url URL.
+	 * @return string Lowercase scheme, or '' when the URL has none.
+	 */
+	private static function get_scheme( string $url ): string {
+		return strtolower( (string) wp_parse_url( $url, PHP_URL_SCHEME ) );
 	}
 }
