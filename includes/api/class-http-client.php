@@ -12,6 +12,7 @@ namespace Safe_Publish\API;
 use Safe_Publish\Auth\VIP_Safe_Auth;
 use Safe_Publish\Utils\Auth_Credential_Provider;
 use Safe_Publish\Utils\Options;
+use Safe_Publish\Validators\URL_Validator;
 use WP_Error;
 
 // Prevent direct access.
@@ -61,6 +62,7 @@ final class HTTP_Client {
 	 * @var array{
 	 *     url: string,
 	 *     host: string,
+	 *     port: int|null,
 	 *     https: bool,
 	 *     headers: array<string, string>
 	 * }|null
@@ -357,8 +359,7 @@ final class HTTP_Client {
 			return true;
 		}
 
-		$host = strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
-		if ( ! self::is_local_only_host( $host ) ) {
+		if ( ! self::is_local_only_host( self::get_host( $url ) ) ) {
 			return true;
 		}
 
@@ -414,8 +415,8 @@ final class HTTP_Client {
 	 * Downloads a file using the WordPress core function.
 	 *
 	 * Sends the configured Basic Auth credentials when the file is on the
-	 * connected site's host, as the REST requests do, unless the file URL
-	 * downgrades from the connected site's https.
+	 * connected site's host and port, as the REST requests do, unless the file
+	 * URL downgrades from the connected site's https.
 	 *
 	 * @param string $url File URL.
 	 * @return string|WP_Error Path to downloaded file on success, WP_Error on failure.
@@ -425,10 +426,12 @@ final class HTTP_Client {
 		$auth      = VIP_Safe_Auth::get_basic_auth( $creds );
 		$connected = Options::get_connected_site_url_with_path();
 		$host      = self::get_host( $url );
+		$port      = URL_Validator::non_default_port( $url );
 		$https     = 'https' === self::get_scheme( $url );
-		$same_host = self::get_host( $connected ) === $host;
+		$same_site = self::get_host( $connected ) === $host
+			&& URL_Validator::non_default_port( $connected ) === $port;
 		$downgrade = 'https' === self::get_scheme( $connected ) && ! $https;
-		if ( ! $same_host || $downgrade || ! isset( $auth['headers'] ) ) {
+		if ( ! $same_site || $downgrade || ! isset( $auth['headers'] ) ) {
 			return download_url( $url );
 		}
 
@@ -437,6 +440,7 @@ final class HTTP_Client {
 		$this->download_auth = array(
 			'url'     => $url,
 			'host'    => $host,
+			'port'    => $port,
 			'https'   => $https,
 			'headers' => $auth['headers'],
 		);
@@ -476,7 +480,8 @@ final class HTTP_Client {
 
 	/**
 	 * Drops the Basic Auth header when a redirect leaves the connected site's
-	 * host or downgrades from https. Redirects reuse the request headers.
+	 * host or port, or downgrades from https. Redirects reuse the request
+	 * headers.
 	 *
 	 * @param string $to      Redirect target.
 	 * @param array  $headers Headers for the redirected request.
@@ -489,7 +494,10 @@ final class HTTP_Client {
 		$host      = self::get_host( $to );
 		$scheme    = self::get_scheme( $to );
 		$downgrade = $this->download_auth['https'] && 'https' !== $scheme;
-		if ( $downgrade || $this->download_auth['host'] !== $host ) {
+		$port      = URL_Validator::non_default_port( $to );
+		$off_site  = $this->download_auth['host'] !== $host
+			|| $this->download_auth['port'] !== $port;
+		if ( $downgrade || $off_site ) {
 			unset( $headers['Authorization'] );
 		}
 	}

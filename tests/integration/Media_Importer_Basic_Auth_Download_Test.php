@@ -18,7 +18,7 @@ use WP_UnitTestCase;
 /**
  * Covers media downloads from a connected site behind HTTP Basic Auth. The
  * REST requests already send the configured credentials; the file downloads
- * must send them too, but only to the connected site's host.
+ * must send them too, but only to the connected site's host and port.
  */
 class Media_Importer_Basic_Auth_Download_Test extends WP_UnitTestCase {
 
@@ -29,6 +29,11 @@ class Media_Importer_Basic_Auth_Download_Test extends WP_UnitTestCase {
 	private const FILE = self::SOURCE . '/wp-content/uploads/a.jpg';
 
 	private const CDN = 'https://cdn.example.net';
+
+	/**
+	 * The header the saved credentials produce.
+	 */
+	private const AUTH = 'Basic ZWRpdG9yOnMzY3IzdCE=';
 
 	/**
 	 * Request headers seen per URL, recorded before the mocks answer.
@@ -101,8 +106,8 @@ class Media_Importer_Basic_Auth_Download_Test extends WP_UnitTestCase {
 
 	/**
 	 * Verifies that a download sends the credentials only to the connected
-	 * site's host, never downgraded from https, only when they're configured,
-	 * and removes its hooks after.
+	 * site's host and port, never downgraded from https, only when they're
+	 * configured, and removes its hooks after.
 	 *
 	 * @dataProvider download_provider
 	 *
@@ -124,11 +129,12 @@ class Media_Importer_Basic_Auth_Download_Test extends WP_UnitTestCase {
 		// ACT: Download the file.
 		$file = $client->download_file( $url );
 
-		// ASSERT: Sent only when expected, and the hooks are gone.
+		// ASSERT: Sent, with the saved credentials, only when expected, and
+		// the hooks are gone.
 		$this->assertIsString( $file );
 		wp_delete_file( $file );
-		$sent = isset( $this->headers[ $url ]['Authorization'] );
-		$this->assertSame( $sends, $sent );
+		$sent = $this->headers[ $url ]['Authorization'] ?? null;
+		$this->assertSame( $sends ? self::AUTH : null, $sent );
 		$add = array( $client, 'add_download_auth' );
 		$this->assertFalse( has_filter( 'http_request_args', $add ) );
 	}
@@ -141,9 +147,13 @@ class Media_Importer_Basic_Auth_Download_Test extends WP_UnitTestCase {
 	public static function download_provider(): array {
 		$http = 'http://source.example.com/wp-content/uploads/a.jpg';
 		$case = 'https://Source.Example.COM/wp-content/uploads/a.jpg';
+		$port = 'https://source.example.com:8443/wp-content/uploads/a.jpg';
+		$dflt = 'https://source.example.com:443/wp-content/uploads/a.jpg';
 		return array(
 			'connected host'  => array( self::FILE, true, true ),
 			'mixed-case host' => array( $case, true, true ),
+			'port 443'        => array( $dflt, true, true ),
+			'other port'      => array( $port, true, false ),
 			'other host'      => array( self::CDN . '/a.jpg', true, false ),
 			'https to http'   => array( $http, true, false ),
 			'no credentials'  => array( self::FILE, false, false ),
@@ -173,8 +183,8 @@ class Media_Importer_Basic_Auth_Download_Test extends WP_UnitTestCase {
 		// ASSERT: Sent only when expected.
 		$this->assertIsString( $file );
 		wp_delete_file( $file );
-		$sent = isset( $this->headers[ $url ]['Authorization'] );
-		$this->assertSame( $sends, $sent );
+		$sent = $this->headers[ $url ]['Authorization'] ?? null;
+		$this->assertSame( $sends ? self::AUTH : null, $sent );
 	}
 
 	/**
@@ -193,7 +203,7 @@ class Media_Importer_Basic_Auth_Download_Test extends WP_UnitTestCase {
 
 	/**
 	 * Verifies that the credentials follow a redirect only while it stays on
-	 * the connected site's host over https.
+	 * the connected site's host and port over https.
 	 *
 	 * @dataProvider redirect_provider
 	 *
@@ -211,8 +221,8 @@ class Media_Importer_Basic_Auth_Download_Test extends WP_UnitTestCase {
 		( new HTTP_Client() )->download_file( self::FILE );
 
 		// ASSERT: The redirect kept the credentials only when expected.
-		$kept = isset( $this->headers[ $to ]['Authorization'] );
-		$this->assertSame( $keeps, $kept );
+		$kept = $this->headers[ $to ]['Authorization'] ?? null;
+		$this->assertSame( $keeps ? self::AUTH : null, $kept );
 	}
 
 	/**
@@ -221,11 +231,17 @@ class Media_Importer_Basic_Auth_Download_Test extends WP_UnitTestCase {
 	 * @return array<string, array{string, bool}>
 	 */
 	public static function redirect_provider(): array {
+		$case = 'https://SOURCE.example.com/b';
+		$dflt = 'https://source.example.com:443/b';
+		$port = 'https://source.example.com:8443/b';
+		$http = 'http://source.example.com/b';
 		return array(
 			'same host'       => array( self::SOURCE . '/b.jpg', true ),
-			'mixed-case host' => array( 'https://SOURCE.example.com/b', true ),
+			'mixed-case host' => array( $case, true ),
+			'port 443'        => array( $dflt, true ),
+			'other port'      => array( $port, false ),
 			'other host'      => array( self::CDN . '/b.jpg', false ),
-			'https to http'   => array( 'http://source.example.com/b', false ),
+			'https to http'   => array( $http, false ),
 		);
 	}
 
@@ -244,7 +260,9 @@ class Media_Importer_Basic_Auth_Download_Test extends WP_UnitTestCase {
 
 		// ASSERT: The file request carried the credentials.
 		$this->assertIsString( $imported );
-		$sent = $this->headers[ self::FILE ];
-		$this->assertArrayHasKey( 'Authorization', $sent );
+		$this->assertSame(
+			self::AUTH,
+			$this->headers[ self::FILE ]['Authorization'] ?? null
+		);
 	}
 }
