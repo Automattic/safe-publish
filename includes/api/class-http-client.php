@@ -10,6 +10,9 @@ declare(strict_types=1);
 namespace Safe_Publish\API;
 
 use Safe_Publish\Auth\VIP_Safe_Auth;
+use Safe_Publish\Utils\Auth_Credential_Provider;
+use Safe_Publish\Utils\Options;
+use Safe_Publish\Validators\URL_Validator;
 use WP_Error;
 
 // Prevent direct access.
@@ -52,6 +55,19 @@ final class HTTP_Client {
 	 * keeping it a sane length for display.
 	 */
 	private const MAX_ERROR_DETAIL_LENGTH = 300;
+
+	/**
+	 * Basic Auth for the download in progress, set only while it runs.
+	 *
+	 * @var array{
+	 *     url: string,
+	 *     host: string,
+	 *     port: int|null,
+	 *     https: bool,
+	 *     headers: array<string, string>
+	 * }|null
+	 */
+	private ?array $download_auth = null;
 
 	/**
 	 * Makes an HTTP request. $action is sent as X-Safe-Publish-Action and
@@ -343,8 +359,7 @@ final class HTTP_Client {
 			return true;
 		}
 
-		$host = strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
-		if ( ! self::is_local_only_host( $host ) ) {
+		if ( ! self::is_local_only_host( self::get_host( $url ) ) ) {
 			return true;
 		}
 
@@ -399,11 +414,111 @@ final class HTTP_Client {
 	/**
 	 * Downloads a file using the WordPress core function.
 	 *
+	 * Sends the configured Basic Auth credentials when the file is on the
+	 * connected site's host and port, as the REST requests do, unless the file
+	 * URL downgrades from the connected site's https.
+	 *
 	 * @param string $url File URL.
 	 * @return string|WP_Error Path to downloaded file on success, WP_Error on failure.
 	 */
 	public function download_file( string $url ): string|WP_Error {
-		// Use download_url for proper file handling - WordPress core function.
-		return download_url( $url );
+		$creds     = Auth_Credential_Provider::get_credentials();
+		$auth      = VIP_Safe_Auth::get_basic_auth( $creds );
+		$connected = Options::get_connected_site_url_with_path();
+		$host      = self::get_host( $url );
+		$port      = URL_Validator::non_default_port( $url );
+		$https     = 'https' === self::get_scheme( $url );
+		$same_site = self::get_host( $connected ) === $host
+			&& URL_Validator::non_default_port( $connected ) === $port;
+		$downgrade = 'https' === self::get_scheme( $connected ) && ! $https;
+		if ( ! $same_site || $downgrade || ! isset( $auth['headers'] ) ) {
+			return download_url( $url );
+		}
+
+		// download_url() takes no request arguments, so the header goes on
+		// through filters for the length of this download.
+		$this->download_auth = array(
+			'url'     => $url,
+			'host'    => $host,
+			'port'    => $port,
+			'https'   => $https,
+			'headers' => $auth['headers'],
+		);
+
+		$add_auth  = array( $this, 'add_download_auth' );
+		$drop_auth = array( $this, 'drop_download_auth' );
+
+		// phpcs:ignore WordPressVIPMinimum.Hooks.RestrictedHooks.http_request_args -- Only adds the Basic Auth header to this download.
+		add_filter( 'http_request_args', $add_auth, 10, 2 );
+		add_action( 'requests-requests.before_redirect', $drop_auth, 10, 2 );
+
+		try {
+			return download_url( $url );
+		} finally {
+			remove_filter( 'http_request_args', $add_auth );
+			remove_action( 'requests-requests.before_redirect', $drop_auth );
+			$this->download_auth = null;
+		}
+	}
+
+	/**
+	 * Adds the Basic Auth header to the download in progress.
+	 *
+	 * @param array  $args HTTP request arguments.
+	 * @param string $url  Request URL.
+	 * @return array Request arguments.
+	 */
+	public function add_download_auth( array $args, string $url ): array {
+		if ( ( $this->download_auth['url'] ?? null ) !== $url ) {
+			return $args;
+		}
+
+		$headers         = (array) ( $args['headers'] ?? array() );
+		$args['headers'] = $this->download_auth['headers'] + $headers;
+		return $args;
+	}
+
+	/**
+	 * Drops the Basic Auth header when a redirect leaves the connected site's
+	 * host or port, or downgrades from https. Redirects reuse the request
+	 * headers.
+	 *
+	 * @param string $to      Redirect target.
+	 * @param array  $headers Headers for the redirected request.
+	 */
+	public function drop_download_auth( string $to, array &$headers ): void {
+		if ( null === $this->download_auth ) {
+			return;
+		}
+
+		$host      = self::get_host( $to );
+		$scheme    = self::get_scheme( $to );
+		$downgrade = $this->download_auth['https'] && 'https' !== $scheme;
+		$port      = URL_Validator::non_default_port( $to );
+		$off_site  = $this->download_auth['host'] !== $host
+			|| $this->download_auth['port'] !== $port;
+		if ( $downgrade || $off_site ) {
+			unset( $headers['Authorization'] );
+		}
+	}
+
+	/**
+	 * Returns a URL's host in lowercase, since hosts are case-insensitive.
+	 *
+	 * @param string $url URL.
+	 * @return string Lowercase host, or '' when the URL has none.
+	 */
+	private static function get_host( string $url ): string {
+		return strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
+	}
+
+	/**
+	 * Returns a URL's scheme in lowercase, since schemes are case-insensitive.
+	 *
+	 * @param string $url URL.
+	 * @return string Lowercase scheme, or '' when the URL has none.
+	 */
+	private static function get_scheme( string $url ): string {
+		return strtolower( (string) wp_parse_url( $url, PHP_URL_SCHEME ) );
 	}
 }

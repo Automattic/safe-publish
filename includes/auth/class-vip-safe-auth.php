@@ -325,7 +325,7 @@ final class VIP_Safe_Auth {
 	 * @param array $auth_config Authentication configuration.
 	 * @return array Request modifications.
 	 */
-	private static function get_basic_auth( array $auth_config ): array {
+	public static function get_basic_auth( array $auth_config ): array {
 		$username = $auth_config['username'] ?? '';
 		$password = $auth_config['password'] ?? '';
 
