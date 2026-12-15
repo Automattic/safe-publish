@@ -56,6 +56,10 @@ If you prefer to control exactly which keys land on the destination — for exam
 add_filter(
     'safe_publish_source_post_meta',
     function ( array $meta ): array {
+        global $wpdb;
+        static $value = null;
+
+        $prefix  = '_yoast_wpseo_';
         $allowed = array(
             '_yoast_wpseo_title',
             '_yoast_wpseo_metadesc',
@@ -63,18 +67,70 @@ add_filter(
         );
 
         foreach ( array_keys( $meta ) as $key ) {
+            // Compare the key as the import stores it, ignoring case.
+            $stored = strtolower(
+                wp_unslash( sanitize_text_field( (string) $key ) )
+            );
+
+            $excluded = str_starts_with( $stored, $prefix )
+                && ! in_array( $stored, $allowed, true );
+
+            // The meta_key column's collation can also ignore accents,
+            // character width, and invisible characters, so the database
+            // compares a key with other characters. SQLite folds only ASCII
+            // case.
             if (
-                str_starts_with( (string) $key, '_yoast_wpseo_' ) &&
-                ! in_array( $key, $allowed, true )
+                1 === preg_match( '/[^\x20-\x7E]/', $stored )
+                && ! is_a( $wpdb, 'WP_SQLite_DB' )
             ) {
+                if ( null === $value ) {
+                    $column = $wpdb->get_row(
+                        $wpdb->prepare(
+                            'SHOW FULL COLUMNS FROM %i WHERE Field = %s',
+                            $wpdb->postmeta,
+                            'meta_key'
+                        ),
+                        ARRAY_A
+                    );
+                    $name   = (string) ( $column['Collation'] ?? '' );
+                    $ok     = preg_match( '/^(\w+?)_\w+$/', $name, $match );
+                    $value  = 1 === $ok
+                        ? "CONVERT( %s USING {$match[1]} ) COLLATE {$name}"
+                        : '%s';
+                }
+
+                $weight = "WEIGHT_STRING( {$value} )";
+                $list   = implode(
+                    ', ',
+                    array_fill( 0, count( $allowed ), '%s' )
+                );
+
+                // A failed comparison drops the key.
+                $excluded = '0' !== $wpdb->get_var(
+                    $wpdb->prepare(
+                        "SELECT LEFT( {$weight}, LENGTH( {$weight} ) )
+                        = {$weight} AND {$value} NOT IN ( {$list} )",
+                        $stored,
+                        $prefix,
+                        $prefix,
+                        $stored,
+                        ...$allowed
+                    )
+                );
+            }
+
+            if ( $excluded ) {
                 unset( $meta[ $key ] );
             }
         }
 
         return $meta;
-    }
+    },
+    PHP_INT_MAX
 );
 ```
+
+The filter runs at priority `PHP_INT_MAX`, so it also drops excluded keys that filters at lower priorities add. A filter that another plugin adds at `PHP_INT_MAX` after this one still runs later. Lookups match keys under the `meta_key` column's collation, which can treat `_yóast_wpseo_…` or a key with a zero-width space as the same key, so the filter asks the database to compare any key outside printable ASCII. If that comparison fails, the filter drops the key.
 
 ## Caveats
 
