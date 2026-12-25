@@ -3854,6 +3854,132 @@ class Post_Import_Service_Test extends Source_Posts_API_Test_Base {
 	}
 
 	/**
+	 * Verifies that a save_post listener throwing an Error fails a new
+	 * import, deletes the created draft, and records the failure in the
+	 * import history.
+	 */
+	public function test_import_post_deletes_new_post_when_hook_throws_error(): void {
+		// ARRANGE: A destination hook that throws an Error on save.
+		$source_id = 9104;
+		$throw     = static function (): void {
+			throw new \Error( 'Hook failure.' );
+		};
+		add_action( 'save_post', $throw );
+
+		$session_id = $this->repository->create_session(
+			'https://source.example.com',
+			'single'
+		);
+
+		// ACT: Import a new post.
+		try {
+			$result = $this->import_service->import_post(
+				array(
+					'id'        => $source_id,
+					'title'     => 'Throwing Hook Post',
+					'link'      => 'https://source.example.com/throwing-hook',
+					'post_type' => 'posts',
+				),
+				$session_id
+			);
+		} finally {
+			remove_action( 'save_post', $throw );
+		}
+
+		// ASSERT: The import fails with the hook's message.
+		$this->assertFalse( $result['success'] );
+		$this->assertSame( 'Hook failure.', $result['error'] );
+
+		// ASSERT: No draft is left behind.
+		$this->assertSame(
+			array(),
+			get_posts(
+				array(
+					'post_type'        => 'any',
+					'post_status'      => 'any',
+					'posts_per_page'   => 1,
+					'suppress_filters' => false,
+					'meta_key'         => Options::META_SOURCE_POST_ID,
+					// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
+					'meta_value'       => (string) $source_id,
+				)
+			)
+		);
+
+		// ASSERT: The history records the failure.
+		$items = $this->repository->get_session_items( $session_id );
+		$this->assertCount( 1, $items );
+		$this->assertSame( 'error', $items[0]['status'] );
+		$this->assertSame( $source_id, (int) $items[0]['source_post_id'] );
+	}
+
+	/**
+	 * Verifies that a save_post listener throwing an Error fails an update
+	 * import and undoes the update, keeping the previous content.
+	 */
+	public function test_import_post_undoes_update_when_hook_throws_error(): void {
+		// ARRANGE: An imported post, then a source change to re-import.
+		$source_id = 9105;
+		$post_data = array(
+			'id'        => $source_id,
+			'title'     => 'Original Title',
+			'link'      => 'https://source.example.com/throwing-update',
+			'post_type' => 'posts',
+		);
+
+		$this->mock_post_overrides = array(
+			'title'   => 'Original Title',
+			'content' => '<p>Original content.</p>',
+		);
+
+		$first = $this->import_service->import_post( $post_data );
+		$this->assertTrue( $first['success'] );
+		$post_id = (int) $first['post_id'];
+
+		$this->mock_post_overrides = array(
+			'title'   => 'Changed Title',
+			'content' => '<p>Changed content.</p>',
+		);
+
+		$throw = static function (): void {
+			throw new \Error( 'Hook failure.' );
+		};
+		add_action( 'save_post', $throw );
+
+		$session_id = $this->repository->create_session(
+			'https://source.example.com',
+			'single'
+		);
+
+		// ACT: Re-import with the throwing hook in place.
+		try {
+			$result = $this->import_service->import_post(
+				$post_data,
+				$session_id
+			);
+		} finally {
+			remove_action( 'save_post', $throw );
+		}
+
+		// ASSERT: The import fails and the previous content is kept.
+		$this->assertFalse( $result['success'] );
+		$this->assertSame( 'Hook failure.', $result['error'] );
+
+		$post = get_post( $post_id );
+		$this->assertNotNull( $post );
+		$this->assertSame( 'Original Title', $post->post_title );
+		$this->assertStringNotContainsString(
+			'Changed content.',
+			$post->post_content
+		);
+
+		// ASSERT: The history records the failure.
+		$items = $this->repository->get_session_items( $session_id );
+		$this->assertCount( 1, $items );
+		$this->assertSame( 'error', $items[0]['status'] );
+	}
+
+	/**
 	 * Verifies that persist_new_post() detects a sibling created concurrently
 	 * with the same source post ID, force-deletes its own insert, and returns
 	 * a duplicate_import error so subsequent find_imported_post() lookups stay

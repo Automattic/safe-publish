@@ -25,7 +25,7 @@ use Safe_Publish\Utils\Source_Identity_Lookup;
 use Safe_Publish\Utils\Telemetry_Events;
 use Safe_Publish\Utils\Telemetry_Service;
 use Safe_Publish\Utils\Term_Reconcile_Report;
-use Exception;
+use Throwable;
 use WP_Error;
 use WP_Post;
 
@@ -187,8 +187,15 @@ class Post_Import_Service {
 	): array {
 		try {
 			return $this->process_post_import( $post_data, $session_id, $options );
-		} catch ( Exception $e ) {
-			return $this->build_exception_result( $post_data, $session_id, $e );
+		} catch ( Throwable $error ) {
+			// A destination hook can throw an Error, not only an Exception:
+			// Either fails this post, instead of ending the request and, in
+			// a bulk import, skipping the rest of the batch.
+			return $this->build_exception_result(
+				$post_data,
+				$session_id,
+				$error
+			);
 		}
 	}
 
@@ -2752,12 +2759,90 @@ class Post_Import_Service {
 		array &$skipped_taxonomies = array(),
 		Term_Reconcile_Report $term_report = new Term_Reconcile_Report()
 	): int|WP_Error {
-		$post_id  = $post_args['ID'];
+		$post_id  = (int) $post_args['ID'];
 		$snapshot = $this->capture_pre_update_state(
 			$post_id,
 			$meta,
 			$terms
 		);
+
+		try {
+			return $this->persist_updated_post_inner(
+				$post_args,
+				$featured_attachment_id,
+				$source_link,
+				$meta,
+				$terms,
+				$source_author,
+				$source_parent_id,
+				$skipped_taxonomies,
+				$term_report,
+				$snapshot
+			);
+		} catch ( Throwable $error ) {
+			// A destination hook threw, such as a save_post listener: Undo
+			// the update, as for any other failed step, instead of letting
+			// the error end the request with the new content in place.
+			$failure = new WP_Error(
+				'post_update_failed',
+				$error->getMessage(),
+				array( 'action' => 'unexpected_exception' )
+			);
+
+			try {
+				$rollback_error = $this->rollback_failed_update(
+					$post_id,
+					$snapshot
+				);
+			} catch ( Throwable $rollback_throw ) {
+				$rollback_error = new WP_Error(
+					'content_restore_failed',
+					sprintf(
+						/* translators: %s: WordPress error message. */
+						__( 'Failed to restore the previous post: %s', 'safe-publish' ),
+						$rollback_throw->getMessage()
+					),
+					array( 'action' => 'content_restore_failed' )
+				);
+			}
+
+			return null === $rollback_error
+				? $failure
+				: $this->build_compensation_error( $failure, $rollback_error );
+		}
+	}
+
+	/**
+	 * Persists an existing post update, rolling back on a failed step.
+	 *
+	 * @param array                 $post_args              Arguments for wp_update_post().
+	 * @param int                   $featured_attachment_id Sideloaded featured image
+	 *                                                      attachment ID (0 = none).
+	 * @param string                $source_link            Source post URL for meta tracking.
+	 * @param array|object          $meta                   Meta data.
+	 * @param array|object          $terms                  Terms data.
+	 * @param array                 $source_author          Source author payload.
+	 * @param int                   $source_parent_id       Source post's parent ID.
+	 * @param array                 $skipped_taxonomies     Receives the taxonomies the
+	 *                                                      destination does not register.
+	 * @param Term_Reconcile_Report $term_report            Collects the reconcile outcome
+	 *                                                      for the post's terms.
+	 * @param array                 $snapshot               Pre-update snapshot.
+	 * @return int|WP_Error Post ID on success, WP_Error on failure.
+	 */
+	private function persist_updated_post_inner(
+		array $post_args,
+		int $featured_attachment_id,
+		string $source_link,
+		array|object $meta,
+		array|object $terms,
+		array $source_author,
+		int $source_parent_id,
+		array &$skipped_taxonomies,
+		Term_Reconcile_Report $term_report,
+		array $snapshot
+	): int|WP_Error {
+		$post_id = (int) $post_args['ID'];
 
 		// Core unslashes as it saves.
 		$result = wp_update_post( wp_slash( $post_args ), true );
@@ -2965,7 +3050,32 @@ class Post_Import_Service {
 	): ?WP_Error {
 		// The snapshot holds raw database reads, so it needs re-slashing on the
 		// way back in.
-		$result = wp_update_post( wp_slash( $snapshot['post_fields'] ), true );
+		try {
+			$result = wp_update_post( wp_slash( $snapshot['post_fields'] ), true );
+		} catch ( Throwable $error ) {
+			// The hook that failed the update can throw again here, after
+			// the fields were written: Verify them, and carry on restoring
+			// the meta and terms either way.
+			$restore_error = Post_Content_Integrity::verify(
+				$post_id,
+				$snapshot['post_fields'],
+				Post_Content_Integrity::OPERATION_ROLLBACK
+			);
+
+			if ( null !== $restore_error ) {
+				$restore_error = new WP_Error(
+					'content_restore_failed',
+					sprintf(
+						/* translators: %s: WordPress error message. */
+						__( 'Failed to restore the previous post: %s', 'safe-publish' ),
+						$error->getMessage()
+					),
+					array( 'action' => 'content_restore_failed' )
+				);
+			}
+
+			$result = $post_id;
+		}
 
 		if ( is_wp_error( $result ) ) {
 			$restore_error = new WP_Error(
@@ -2977,7 +3087,7 @@ class Post_Import_Service {
 				),
 				array( 'action' => 'content_restore_failed' )
 			);
-		} else {
+		} elseif ( ! isset( $restore_error ) ) {
 			$restore_error = Post_Content_Integrity::verify(
 				$post_id,
 				$snapshot['post_fields'],
@@ -3176,6 +3286,33 @@ class Post_Import_Service {
 	}
 
 	/**
+	 * Returns the IDs of the posts claiming a source identity, uncached.
+	 *
+	 * @param int    $source_post_id  Source post ID stored in post meta.
+	 * @param string $source_site_url Source site identity of the import.
+	 * @return int[] Claiming post IDs.
+	 */
+	private function claim_ids(
+		int $source_post_id,
+		string $source_site_url
+	): array {
+		return array_map(
+			static fn ( WP_Post $claim ): int => $claim->ID,
+			Source_Identity_Lookup::find(
+				$source_post_id,
+				$source_site_url,
+				array(
+					'posts_per_page'         => -1,
+					'no_found_rows'          => true,
+					'cache_results'          => false,
+					'update_post_meta_cache' => false,
+					'update_post_term_cache' => false,
+				)
+			)
+		);
+	}
+
+	/**
 	 * Persists a new post with all associated data.
 	 *
 	 * Handles wp_insert_post, thumbnail, custom meta, and terms. Any abort
@@ -3215,11 +3352,125 @@ class Post_Import_Service {
 		array &$skipped_taxonomies = array(),
 		Term_Reconcile_Report $term_report = new Term_Reconcile_Report()
 	): int|WP_Error {
+		$source_post_id = absint(
+			$post_args['meta_input'][ Options::META_SOURCE_POST_ID ] ?? 0
+		);
+
+		$source_site_url = (string) (
+			$post_args['meta_input'][ Options::META_SOURCE_SITE_URL ] ?? ''
+		);
+
+		// Claims already present, so a cleanup after a throwing insert
+		// deletes only the post this attempt created, never a concurrent
+		// import's winner.
+		$existing_ids = $source_post_id > 0
+			? $this->claim_ids( $source_post_id, $source_site_url )
+			: array();
+
+		$created_post_id = 0;
+
+		try {
+			return $this->persist_new_post_inner(
+				$post_args,
+				$featured_attachment_id,
+				$meta,
+				$terms,
+				$source_author,
+				$source_parent_id,
+				$skipped_taxonomies,
+				$term_report,
+				$created_post_id
+			);
+		} catch ( Throwable $error ) {
+			// A destination hook threw, such as a save_post listener during
+			// the insert: Delete the post this attempt created, as for any
+			// other failed step, instead of leaving it behind as a draft.
+			$failure = new WP_Error(
+				'post_create_failed',
+				$error->getMessage(),
+				array( 'action' => 'unexpected_exception' )
+			);
+
+			$created_ids = $created_post_id > 0
+				? array( $created_post_id )
+				: array_values(
+					array_diff(
+						$source_post_id > 0
+							? $this->claim_ids( $source_post_id, $source_site_url )
+							: array(),
+						$existing_ids
+					)
+				);
+
+			$surviving_post_id = null;
+
+			foreach ( $created_ids as $created_id ) {
+				try {
+					wp_delete_post( $created_id, true );
+				} catch ( Throwable ) {
+					// Named below through the survivor check.
+					continue;
+				}
+			}
+
+			foreach ( $created_ids as $created_id ) {
+				if ( null !== get_post( $created_id ) ) {
+					$surviving_post_id = $created_id;
+					break;
+				}
+			}
+
+			$surviving_media_ids =
+				$this->content_processor->delete_newly_created_media();
+
+			return null === $surviving_post_id
+				&& array() === $surviving_media_ids
+				? $failure
+				: $this->build_import_cleanup_error(
+					$failure,
+					$surviving_post_id,
+					$surviving_media_ids
+				);
+		}
+	}
+
+	/**
+	 * Persists a new post, cleaning up on a failed step.
+	 *
+	 * @param array                 $post_args              Arguments for wp_insert_post()
+	 *                                                      (including meta_input).
+	 * @param int                   $featured_attachment_id Sideloaded featured image
+	 *                                                      attachment ID (0 = none).
+	 * @param array|object          $meta                   Meta data.
+	 * @param array|object          $terms                  Terms data.
+	 * @param array                 $source_author          Source author payload.
+	 * @param int                   $source_parent_id       Source post's parent ID.
+	 * @param array                 $skipped_taxonomies     Receives the taxonomies the
+	 *                                                      destination does not register.
+	 * @param Term_Reconcile_Report $term_report            Collects the reconcile outcome
+	 *                                                      for the post's terms.
+	 * @param int                   $created_post_id        Receives the inserted post ID
+	 *                                                      as soon as it exists.
+	 * @return int|WP_Error Post ID on success, WP_Error on failure.
+	 */
+	private function persist_new_post_inner(
+		array $post_args,
+		int $featured_attachment_id,
+		array|object $meta,
+		array|object $terms,
+		array $source_author,
+		int $source_parent_id,
+		array &$skipped_taxonomies,
+		Term_Reconcile_Report $term_report,
+		int &$created_post_id
+	): int|WP_Error {
 		$post_id = wp_insert_post( wp_slash( $post_args ), true );
 
 		if ( is_wp_error( $post_id ) ) {
 			return $this->cleanup_aborted_import_media( $post_id );
 		}
+
+		$created_post_id = $post_id;
 
 		$content_error = Post_Content_Integrity::verify(
 			$post_id,
@@ -3607,19 +3858,19 @@ class Post_Import_Service {
 	}
 
 	/**
-	 * Builds an error result array after an unexpected exception during import.
+	 * Builds an error result array after an unexpected error during import.
 	 *
-	 * Also logs the exception to history if a session ID is available.
+	 * Also logs the error to history if a session ID is available.
 	 *
 	 * @param array     $post_data  Original post data passed to import.
 	 * @param int|null  $session_id Import session ID.
-	 * @param Exception $e          The caught exception.
+	 * @param Throwable $error      The caught error.
 	 * @return array Error result data.
 	 */
 	private function build_exception_result(
 		array $post_data,
 		?int $session_id,
-		Exception $e
+		Throwable $error
 	): array {
 		$fields = $this->extract_post_fields( $post_data );
 
@@ -3633,10 +3884,10 @@ class Post_Import_Service {
 			$fields['title'],
 			'error',
 			null,
-			$e->getMessage(),
+			$error->getMessage(),
 			array( 'action' => 'unexpected_exception' )
 		);
 
-		return $this->build_error_result( $fields, $e->getMessage() );
+		return $this->build_error_result( $fields, $error->getMessage() );
 	}
 }

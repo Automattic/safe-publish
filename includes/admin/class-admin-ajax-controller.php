@@ -21,6 +21,7 @@ use Safe_Publish\Utils\Telemetry_Events;
 use Safe_Publish\Utils\Telemetry_Service;
 use Safe_Publish\Utils\Topological_Sorter;
 use Safe_Publish\Validators\URL_Validator;
+use Throwable;
 use WP_Error;
 
 // Prevent direct access.
@@ -1023,7 +1024,18 @@ final class Admin_Ajax_Controller {
 			}
 
 			$post_type = sanitize_text_field( $post_data['post_type'] ?? 'post' );
-			$fresh     = $this->api->fetch_fresh_post( $source_post_id, $post_type );
+
+			try {
+				$fresh = $this->api->fetch_fresh_post(
+					$source_post_id,
+					$post_type
+				);
+			} catch ( Throwable ) {
+				// Pass 2 re-fetches and records this post's failure, instead
+				// of the error ending the batch here.
+				continue;
+			}
+
 			if ( is_wp_error( $fresh ) ) {
 				continue;
 			}
