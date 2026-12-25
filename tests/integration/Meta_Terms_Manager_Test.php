@@ -994,6 +994,77 @@ class Meta_Terms_Manager_Test extends Integration_Test_Case {
 	}
 
 	/**
+	 * Verifies that update_meta() returns true on a re-import of an unchanged
+	 * value whose key differs only in case from the stored key, and stores
+	 * the key in the spelling the source sent.
+	 */
+	public function test_update_meta_accepts_case_variant_key(): void {
+		// ARRANGE: A value stored under one spelling of the key.
+		update_post_meta( $this->post_id, 'Hero_Title', 'Same' );
+
+		// ACT: Re-import the same value under the other spelling.
+		$result = $this->manager->update_meta(
+			$this->post_id,
+			array( 'hero_title' => 'Same' )
+		);
+
+		// ASSERT: No false failure, and exact reads find the value under the
+		// sent spelling only.
+		$this->assertTrue( $result );
+		$this->assertSame(
+			'Same',
+			get_post_meta( $this->post_id, 'hero_title', true )
+		);
+		$this->assertFalse(
+			metadata_exists( 'post', $this->post_id, 'Hero_Title' )
+		);
+	}
+
+	/**
+	 * Verifies that update_meta() stores a changed value under the spelling
+	 * the source sent when the stored key differs only in case.
+	 */
+	public function test_update_meta_renames_case_variant_key(): void {
+		// ARRANGE: A value stored under one spelling of the key.
+		update_post_meta( $this->post_id, 'Hero_Title', 'Before' );
+
+		// ACT: Re-import a changed value under the other spelling.
+		$result = $this->manager->update_meta(
+			$this->post_id,
+			array( 'hero_title' => 'After' )
+		);
+
+		// ASSERT: The new value reads back under the sent spelling only.
+		$this->assertTrue( $result );
+		$this->assertSame(
+			'After',
+			get_post_meta( $this->post_id, 'hero_title', true )
+		);
+		$this->assertFalse(
+			metadata_exists( 'post', $this->post_id, 'Hero_Title' )
+		);
+	}
+
+	/**
+	 * Verifies that previous_meta_entry() reports the stored spelling and
+	 * value of a row whose key differs only in case from the sent key, so a
+	 * rollback snapshot does not read it as absent.
+	 */
+	public function test_previous_meta_entry_reads_case_variant_key(): void {
+		// ARRANGE: A value stored under one spelling of the key.
+		update_post_meta( $this->post_id, 'Hero_Title', 'Same' );
+
+		// ACT: Snapshot the entry a write to the other spelling replaces.
+		$entry = Meta_Terms_Manager::previous_meta_entry(
+			$this->post_id,
+			'hero_title'
+		);
+
+		// ASSERT: The stored spelling and value are reported.
+		$this->assertSame( array( 'Hero_Title', 'Same' ), $entry );
+	}
+
+	/**
 	 * Verifies that update_meta() returns true on a re-import of unchanged
 	 * scalar meta whose PHP type differs from WordPress' stored string form
 	 * (e.g. Jetpack booleans/integers). A bool true reads back as "1", so a
@@ -1347,6 +1418,58 @@ class Meta_Terms_Manager_Test extends Integration_Test_Case {
 
 		// ASSERT: Nothing is reported, so the sanitizer did not run.
 		$this->assertSame( array(), $result );
+	}
+
+	/**
+	 * Verifies that restore_meta() puts back the original spelling and value
+	 * of a row a failed import renamed and overwrote, and that an empty
+	 * snapshot value leaves a row stored under another spelling in place.
+	 */
+	public function test_restore_meta_restores_case_variant_key(): void {
+		// ARRANGE: A value stored under one spelling, snapshotted, then
+		// overwritten under the other spelling as a failed import would.
+		update_post_meta( $this->post_id, 'Hero_Title', 'Same' );
+		[ $stored_key, $value ] =
+			Meta_Terms_Manager::previous_meta_entry(
+				$this->post_id,
+				'hero_title'
+			);
+		$this->assertTrue(
+			$this->manager->update_meta(
+				$this->post_id,
+				array( 'hero_title' => 'Changed' )
+			)
+		);
+
+		// ACT: Roll back to the snapshot.
+		$result = $this->manager->restore_meta(
+			$this->post_id,
+			array( $stored_key => $value )
+		);
+
+		// ASSERT: The row is back under its original spelling and value.
+		$this->assertSame( array(), $result );
+		$this->assertSame(
+			'Same',
+			get_post_meta( $this->post_id, 'Hero_Title', true )
+		);
+		$this->assertFalse(
+			metadata_exists( 'post', $this->post_id, 'hero_title' )
+		);
+
+		// ACT: Restore an empty snapshot value for the other spelling, as a
+		// snapshot that read the row as absent would hold.
+		$result = $this->manager->restore_meta(
+			$this->post_id,
+			array( 'hero_title' => '' )
+		);
+
+		// ASSERT: The stored row is left as it was found.
+		$this->assertSame( array(), $result );
+		$this->assertSame(
+			'Same',
+			get_post_meta( $this->post_id, 'Hero_Title', true )
+		);
 	}
 
 	/**

@@ -2936,14 +2936,13 @@ class Post_Import_Service {
 		);
 
 		// Only keys the write touches, so the restore deletes no reserved meta.
-		// Each is read unslashed, as the write stores it, and kept as sent, as
-		// the restore's own writes unslash it the same way.
+		// Each entry is keyed by the spelling the row is stored under, which
+		// can differ from the sent key only in case, so the restore puts that
+		// row back as it was found instead of reading it as absent.
 		foreach ( Meta_Terms_Manager::importable_meta_keys( $meta ) as $key ) {
-			$snapshot['custom_meta'][ $key ] = get_post_meta(
-				$post_id,
-				(string) wp_unslash( $key ),
-				true
-			);
+			[ $stored_key, $value ] =
+				Meta_Terms_Manager::previous_meta_entry( $post_id, $key );
+			$snapshot['custom_meta'][ $stored_key ] = $value;
 		}
 
 		$snapshot['terms'] = Term_Assignment_State::capture( $post_id, $terms );

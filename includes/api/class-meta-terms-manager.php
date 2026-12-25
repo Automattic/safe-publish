@@ -175,6 +175,13 @@ final class Meta_Terms_Manager {
 	 * absent key reads back as "", so telling a failed falsy write from a no-op
 	 * needs the key to exist.
 	 *
+	 * The write matches a stored row under the meta_key column's collation,
+	 * so it can land on a row stored under another spelling of the key, such
+	 * as a different case, which exact reads then miss. Such a row is first
+	 * renamed to the spelling the source sent, so the write, the check, and
+	 * later exact reads all see the same row. A rollback snapshot taken
+	 * before the write renames it back if the import fails.
+	 *
 	 * @param int    $post_id    Post ID to write to.
 	 * @param string $key        Sanitized meta key.
 	 * @param mixed  $meta_value Value as the source sent it.
@@ -190,6 +197,12 @@ final class Meta_Terms_Manager {
 		$stored_key = (string) wp_unslash( $key );
 
 		try {
+			self::rename_meta_rows(
+				$post_id,
+				$stored_key,
+				self::meta_rows( $post_id, $stored_key )
+			);
+
 			// Slashed only for the write: The compare below reads the stored
 			// value back unslashed.
 			$result = update_post_meta(
@@ -230,6 +243,115 @@ final class Meta_Terms_Manager {
 			self::audit_refused_value( $post_id, $key, $error );
 
 			return false;
+		}
+	}
+
+	/**
+	 * Returns the stored key and value a write to a key would replace.
+	 *
+	 * The write matches a row under the meta_key column's collation, so the
+	 * row it replaces can hold another spelling of the key, such as a
+	 * different case, which an exact read misses. A rollback snapshot keyed
+	 * by the stored spelling restores that row as it was found. With no such
+	 * row, the key itself pairs with "", as an absent key reads back.
+	 *
+	 * @param int    $post_id Post ID to read from.
+	 * @param string $key     Sanitized meta key about to be written.
+	 * @return array{string, mixed} Stored key and its unslashed value.
+	 */
+	public static function previous_meta_entry(
+		int $post_id,
+		string $key
+	): array {
+		$stored_key = (string) wp_unslash( $key );
+
+		if ( metadata_exists( 'post', $post_id, $stored_key ) ) {
+			return array(
+				$key,
+				get_post_meta( $post_id, $stored_key, true ),
+			);
+		}
+
+		$rows = self::meta_rows( $post_id, $stored_key );
+
+		if ( array() === $rows ) {
+			return array( $key, '' );
+		}
+
+		return array(
+			$rows[0]->meta_key,
+			maybe_unserialize( $rows[0]->meta_value ),
+		);
+	}
+
+	/**
+	 * Returns the rows a write to a key matches.
+	 *
+	 * Matching follows the meta_key column's collation, as the write's own
+	 * lookup does, so a row stored under another spelling of the key, such
+	 * as a different case, is included. SQLite compares text exactly, so
+	 * there the key is folded in the query instead.
+	 *
+	 * @param int    $post_id Post ID to read from.
+	 * @param string $key     Stored form of the meta key.
+	 * @return array<int, object{meta_id: string, meta_key: string,
+	 *     meta_value: string}> Matching rows, oldest first.
+	 */
+	private static function meta_rows( int $post_id, string $key ): array {
+		global $wpdb;
+
+		/** @psalm-suppress UndefinedClass */
+		$match = is_a( $wpdb, 'WP_SQLite_DB' )
+			? 'LOWER(meta_key) = LOWER(%s)'
+			: 'meta_key = %s';
+
+		// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT meta_id, meta_key, meta_value FROM {$wpdb->postmeta}
+				 WHERE post_id = %d AND {$match} ORDER BY meta_id",
+				$post_id,
+				$key
+			)
+		);
+		// phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
+
+		return is_array( $rows ) ? $rows : array();
+	}
+
+	/**
+	 * Renames rows stored under another spelling of a key to that key.
+	 *
+	 * @param int    $post_id Post ID the rows belong to.
+	 * @param string $key     Stored form of the meta key to rename to.
+	 * @param array<int, object{meta_id: string, meta_key: string,
+	 *                        meta_value: string}> $rows Rows from meta_rows().
+	 */
+	private static function rename_meta_rows(
+		int $post_id,
+		string $key,
+		array $rows
+	): void {
+		global $wpdb;
+
+		$renamed = false;
+
+		foreach ( $rows as $row ) {
+			if ( $row->meta_key === $key ) {
+				continue;
+			}
+
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching -- No core API renames a row without also rewriting its value through the sanitizer.
+			$wpdb->update(
+				$wpdb->postmeta,
+				array( 'meta_key' => $key ),
+				array( 'meta_id' => (int) $row->meta_id )
+			);
+			$renamed = true;
+		}
+
+		if ( $renamed ) {
+			wp_cache_delete( $post_id, 'post_meta' );
 		}
 	}
 
@@ -282,9 +404,12 @@ final class Meta_Terms_Manager {
 	 *
 	 * Skips each key whose row still holds exactly its previous value, such as
 	 * one whose write a hook refused, so no sanitizer runs on a value the row
-	 * already holds. An empty previous value always deletes the key, since an
-	 * absent key reads back as "" too. A hook that throws is audited, and the
-	 * restore moves on to the next key.
+	 * already holds. An empty previous value deletes the key the snapshot
+	 * read, since an absent key reads back as "" too, but leaves a row stored
+	 * under another spelling of the key, which the snapshot did not read. A
+	 * row the write renamed to the source's spelling is renamed back to the
+	 * snapshot's. A hook that throws is audited, and the restore moves on to
+	 * the next key.
 	 *
 	 * @param int                     $post_id Post ID to restore.
 	 * @param array<array-key, mixed> $values  Previous values keyed by sanitized meta key, each
@@ -300,11 +425,23 @@ final class Meta_Terms_Manager {
 
 			try {
 				if ( '' === $value ) {
-					delete_post_meta( $post_id, $key );
-				} elseif (
-					get_post_meta( $post_id, $stored_key, true ) !== $value
-				) {
-					update_post_meta( $post_id, $key, wp_slash( $value ) );
+					if ( metadata_exists( 'post', $post_id, $stored_key ) ) {
+						delete_post_meta( $post_id, $key );
+					}
+				} else {
+					if ( ! metadata_exists( 'post', $post_id, $stored_key ) ) {
+						self::rename_meta_rows(
+							$post_id,
+							$stored_key,
+							self::meta_rows( $post_id, $stored_key )
+						);
+					}
+
+					if (
+						get_post_meta( $post_id, $stored_key, true ) !== $value
+					) {
+						update_post_meta( $post_id, $key, wp_slash( $value ) );
+					}
 				}
 			} catch ( Throwable $error ) {
 				// A hook can refuse the previous value too, such as a sanitizer
