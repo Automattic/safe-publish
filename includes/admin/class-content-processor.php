@@ -1669,28 +1669,16 @@ class Content_Processor {
 			return '';
 		}
 
-		// Use DOMDocument for safe HTML parsing.
-		$dom = new \DOMDocument();
-
-		// Suppress errors for malformed HTML and use UTF-8 encoding.
-		$previous_use_errors = libxml_use_internal_errors( true );
-		$dom->loadHTML( $html, LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD );
-		libxml_use_internal_errors( $previous_use_errors );
-
-		$images = $dom->getElementsByTagName( 'img' );
-
-		if ( $images->length > 0 ) {
-			$img = $images->item( 0 ); // Get the first image.
-			if ( $img instanceof \DOMElement ) {
-				$src = $img->getAttribute( 'src' );
-
-				if ( ! empty( $src ) ) {
-					return $src;
-				}
+		$processor = new WP_HTML_Tag_Processor( $html );
+		if ( $processor->next_tag( array( 'tag_name' => 'IMG' ) ) ) {
+			$src = $processor->get_attribute( 'src' );
+			if ( is_string( $src ) && '' !== $src ) {
+				return $src;
 			}
 		}
 
-		// Fallback to regex if DOMDocument fails.
+		// Fall back to a regex when the first img has no src. It also matches
+		// the data-src of a lazy-loaded image.
 		if ( preg_match( '/<img[^>]+src=["\']([^"\']+)["\'][^>]*>/i', $html, $matches ) ) {
 			return $matches[1];
 		}
