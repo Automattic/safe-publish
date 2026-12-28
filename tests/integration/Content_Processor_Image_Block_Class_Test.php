@@ -122,7 +122,7 @@ class Content_Processor_Image_Block_Class_Test extends Integration_Test_Case {
 	public function test_adds_class_to_markup_that_carries_none(): void {
 		// ARRANGE: An image block whose img has no class attribute.
 		$url     = self::SOURCE . '/classless.jpg';
-		$content = $this->image_block( $url, null, null );
+		$content = $this->image_block( $url, 42, null );
 
 		// ACT: Process the block.
 		$result = $this->process( $content );
@@ -185,7 +185,7 @@ class Content_Processor_Image_Block_Class_Test extends Integration_Test_Case {
 		// ARRANGE: Seed a class-less image named like a class token.
 		$url     = self::SOURCE . '/wp-image-424243.jpg';
 		$dest_id = $this->import( $url );
-		$content = $this->image_block( $url, null, null );
+		$content = $this->image_block( $url, 42, null );
 
 		// ACT: Process the block.
 		$result = $this->process( $content );
@@ -266,7 +266,7 @@ class Content_Processor_Image_Block_Class_Test extends Integration_Test_Case {
 		// ARRANGE: Seed the attachment for an image without a token.
 		$url     = self::SOURCE . '/token-less.jpg';
 		$dest_id = $this->import( $url );
-		$content = "<!-- wp:image -->\n"
+		$content = "<!-- wp:image {"id":42} -->\n"
 			. '<figure class="wp-block-image size-large">'
 			. sprintf( $img, $url )
 			. "</figure>\n<!-- /wp:image -->";
@@ -287,6 +287,67 @@ class Content_Processor_Image_Block_Class_Test extends Integration_Test_Case {
 				$attr
 			);
 		}
+	}
+
+	/**
+	 * Verifies that an image block without an attachment ID gains neither an
+	 * ID nor a wp-image class, while its src still points at the import.
+	 */
+	public function test_image_block_without_id_gains_no_id_or_class(): void {
+		// ARRANGE: An image block with no ID and no class.
+		$url     = self::SOURCE . '/no-id.jpg';
+		$content = $this->image_block( $url, null, null );
+
+		// ACT: Process the block.
+		$result = $this->process( $content );
+
+		// ASSERT: No ID or class was fabricated, but the image imported.
+		$this->assertStringNotContainsString( '"id":', $result );
+		$this->assertNull( $this->first_img_attr( $result, 'class' ) );
+		$dest_id = $this->media_importer->get_attachment_id_from_url(
+			(string) $this->first_img_attr( $result, 'src' )
+		);
+		$this->assertGreaterThan( 0, $dest_id );
+	}
+
+	/**
+	 * Verifies that an image block without an attachment ID but with an
+	 * existing wp-image class repoints that class without gaining an ID.
+	 */
+	public function test_image_block_without_id_repoints_existing_class(): void {
+		// ARRANGE: A class naming the source attachment, but no block ID.
+		$url     = self::SOURCE . '/no-id-classed.jpg';
+		$content = $this->image_block( $url, null, 'wp-image-42' );
+
+		// ACT: Process the block.
+		$result = $this->process( $content );
+
+		// ASSERT: The class names the import and no ID was added.
+		$this->assertStringNotContainsString( '"id":', $result );
+		$dest_id = $this->media_importer->get_attachment_id_from_url(
+			(string) $this->first_img_attr( $result, 'src' )
+		);
+		$this->assertSame(
+			"wp-image-{$dest_id}",
+			$this->first_img_attr( $result, 'class' )
+		);
+	}
+
+	/**
+	 * Verifies that an image block whose ID is zero keeps that zero and
+	 * gains no wp-image class.
+	 */
+	public function test_image_block_with_zero_id_keeps_zero_and_no_class(): void {
+		// ARRANGE: An image block with a zero ID and no class.
+		$url     = self::SOURCE . '/zero-id.jpg';
+		$content = $this->image_block( $url, 0, null );
+
+		// ACT: Process the block.
+		$result = $this->process( $content );
+
+		// ASSERT: The zero is preserved and no class was fabricated.
+		$this->assertStringContainsString( '"id":0', $result );
+		$this->assertNull( $this->first_img_attr( $result, 'class' ) );
 	}
 
 	/**
