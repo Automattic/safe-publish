@@ -188,8 +188,7 @@ class Diff_Renderer_Meta_Test extends Integration_Test_Case {
 			$this->assertSame( '', $meta );
 		}
 	
-
-	/**
+		/**
 	 * Renders the custom fields diff against a mocked source response.
 	 *
 	 * @param array $meta Meta the source payload carries.
