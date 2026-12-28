@@ -266,7 +266,7 @@ class Content_Processor_Image_Block_Class_Test extends Integration_Test_Case {
 		// ARRANGE: Seed the attachment for an image without a token.
 		$url     = self::SOURCE . '/token-less.jpg';
 		$dest_id = $this->import( $url );
-		$content = "<!-- wp:image {"id":42} -->\n"
+		$content = "<!-- wp:image {\"id\":42} -->\n"
 			. '<figure class="wp-block-image size-large">'
 			. sprintf( $img, $url )
 			. "</figure>\n<!-- /wp:image -->";
