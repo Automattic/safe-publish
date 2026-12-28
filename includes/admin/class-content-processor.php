@@ -1424,7 +1424,8 @@ class Content_Processor {
 	 *
 	 * When the block's save() derives a wp-image class from the ID, the class
 	 * is repointed with it. An ID that is absent or zero at the source is kept
-	 * as is: Adding one would change markup the source never had; for an 	 * image, the editor would also expect a class the markup lacks.
+	 * as is: Adding one would change markup the source never had; for an
+	 * image, the editor would also expect a class the markup lacks.
 	 *
 	 * @param array       $block           Block data.
 	 * @param string      $source_site_url Source site URL.
