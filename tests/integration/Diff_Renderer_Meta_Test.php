@@ -172,6 +172,23 @@ class Diff_Renderer_Meta_Test extends Integration_Test_Case {
 		$this->assertStringContainsString( 'source-value', $text );
 	}
 
+			/**
+			 * Verifies an unchanged backslash key shows no change.
+			 */
+		public function test_meta_diff_ignores_backslash_in_source_key(): void {
+			// ARRANGE: Stored form of the sent key.
+			update_post_meta( $this->post_id, 'spcolor', 'blue' );
+
+			// ACT: Same value under the sent key.
+			$meta = $this->render_meta(
+					array( 'sp\\color' => 'blue' )
+			);
+
+			// ASSERT: No pending change.
+			$this->assertSame( '', $meta );
+		}
+	
+
 	/**
 	 * Renders the custom fields diff against a mocked source response.
 	 *
