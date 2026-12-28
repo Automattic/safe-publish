@@ -1315,7 +1315,14 @@ class Content_Processor {
 
 		// Update block attributes with local URL and attachment ID.
 		$block['attrs']['url'] = $new_url;
-		$block['attrs']['id']  = $attachment_id;
+		$has_source_id = 0 !== (int) ( $block['attrs']['id'] ?? 0 );
+
+		// A block that carried no attachment ID must not gain one.
+		// The URL still points at the imported attachment, but adding
+		// the ID would change markup the source never had.
+		if ( $has_source_id ) {
+			$block['attrs']['id'] = $attachment_id;
+		}
 
 		// Also update other common image attributes that might reference the URL.
 		if ( isset( $block['attrs']['src'] ) ) {
@@ -1331,7 +1338,8 @@ class Content_Processor {
 			);
 			$updated_html = $this->update_wp_image_class(
 				$updated_html,
-				$attachment_id
+				$attachment_id,
+				$has_source_id
 			);
 
 			$block['innerHTML'] = $updated_html;
@@ -1348,7 +1356,8 @@ class Content_Processor {
 					);
 					$updated_content = $this->update_wp_image_class(
 						$updated_content,
-						$attachment_id
+						$attachment_id,
+						$has_source_id
 					);
 
 					$block['innerContent'][ $index ] = $updated_content;
@@ -1415,7 +1424,7 @@ class Content_Processor {
 	 *
 	 * When the block's save() derives a wp-image class from the ID, the class
 	 * is repointed with it. An ID that is absent or zero at the source is kept
-	 * as is: For an image, the editor would expect a class the markup lacks.
+	 * as is: Adding one would change markup the source never had; for an 	 * image, the editor would also expect a class the markup lacks.
 	 *
 	 * @param array       $block           Block data.
 	 * @param string      $source_site_url Source site URL.
@@ -1478,7 +1487,7 @@ class Content_Processor {
 		if ( null !== $url_attr ) {
 			$block['attrs'][ $url_attr ] = $new_url;
 		}
-		if ( ! $id_in_class || 0 !== ( $block['attrs'][ $id_attr ] ?? 0 ) ) {
+		if ( 0 !== ( $block['attrs'][ $id_attr ] ?? 0 ) ) {
 			$block['attrs'][ $id_attr ] = $attachment_id;
 		}
 
@@ -1734,9 +1743,14 @@ class Content_Processor {
 	 *
 	 * @param string $html              HTML content.
 	 * @param int    $new_attachment_id New attachment ID.
+	 * @param bool   $add_if_missing    Whether to add the class when absent.
 	 * @return string Updated HTML content.
 	 */
-	private function update_wp_image_class( string $html, int $new_attachment_id ): string {
+	private function update_wp_image_class(
+		string $html,
+		int $new_attachment_id,
+		bool $add_if_missing = true
+	): string {
 		if ( '' === $html || 0 === $new_attachment_id ) {
 			return $html;
 		}
@@ -1749,7 +1763,7 @@ class Content_Processor {
 		);
 
 		// A rewrite onto the same ID is a no-op, so test the match count.
-		if ( 0 === $count ) {
+		if ( 0 === $count && $add_if_missing ) {
 			$processor = new WP_HTML_Tag_Processor( $html );
 			if (
 				$processor->next_tag( array( 'tag_name' => 'IMG' ) )
