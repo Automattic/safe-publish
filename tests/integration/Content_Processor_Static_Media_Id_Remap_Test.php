@@ -18,7 +18,8 @@ use WP_Error;
 use WP_HTML_Tag_Processor;
 
 /**
- * Exercises the core/cover, core/file, and core/media-text handlers via the
+ * Exercises the core/audio, core/cover, core/file, core/media-text, and
+ * core/video handlers via the
  * public process_content() entry point, asserting that each block's sideloaded
  * media URL, attachment-ID attr, and wp-image class point at the destination
  * attachment. An ID that is absent or zero at the source is kept, and
@@ -519,6 +520,116 @@ class Content_Processor_Static_Media_Id_Remap_Test extends Integration_Test_Case
 	}
 
 	/**
+	 * Verifies that a core/file block without an attachment ID has its href
+	 * sideloaded but gains no ID.
+	 */
+	public function test_file_block_without_id_gains_no_id(): void {
+		// ARRANGE: A file block with a source href and no ID.
+		$href    = self::SOURCE . '/doc-no-id.jpg';
+		$file_id = 'wp-block-file--media-no-id';
+		$content = $this->file_block( $href, null, $file_id );
+		$before  = $this->get_attachment_count();
+
+		// ACT: Run the full processing pipeline.
+		$result = (string) $this->processor->process_content( $content, self::SOURCE );
+
+		// ASSERT: One attachment, a local href, and still no ID.
+		$this->assertSame( $before + 1, $this->get_attachment_count() );
+		$attrs = $this->block_attrs( $result, 'core/file' );
+		$this->assertStringStartsWith(
+			$this->uploads_url(),
+			(string) $attrs['href']
+		);
+		$this->assertArrayNotHasKey( 'id', $attrs );
+		$this->assertStringContainsString( $file_id, $result );
+		$this->assertStringNotContainsString( $href, $result );
+	}
+
+	/**
+	 * Provides video and audio blocks without an attachment ID. Both use the
+	 * mp4 fixture; the block type is what the handler keys on.
+	 *
+	 * @return array<string, array{string, string}>
+	 */
+	public static function media_block_without_id_provider(): array {
+		return array(
+			'video' => array(
+				'core/video',
+				'<!-- wp:video -->' . "\n"
+				. '<figure class="wp-block-video">'
+				. '<video controls src="%s"></video></figure>' . "\n"
+				. '<!-- /wp:video -->',
+			),
+			'audio' => array(
+				'core/audio',
+				'<!-- wp:audio -->' . "\n"
+				. '<figure class="wp-block-audio">'
+				. '<audio controls src="%s"></audio></figure>' . "\n"
+				. '<!-- /wp:audio -->',
+			),
+		);
+	}
+
+	/**
+	 * Verifies that a video or audio block without an attachment ID has its
+	 * src sideloaded but gains no ID.
+	 *
+	 * @dataProvider media_block_without_id_provider
+	 * @param string $block_name Block name.
+	 * @param string $template   Block markup with one src placeholder.
+	 */
+	public function test_media_block_without_id_gains_no_id(
+		string $block_name,
+		string $template
+	): void {
+		// ARRANGE: A media block whose src names no attachment.
+		$src     = self::SOURCE . '/media-no-id.mp4';
+		$content = sprintf( $template, $src );
+		$before  = $this->get_attachment_count();
+
+		// ACT: Run the full processing pipeline.
+		$result = (string) $this->processor->process_content( $content, self::SOURCE );
+
+		// ASSERT: One attachment, a local src, and still no ID.
+		$this->assertSame( $before + 1, $this->get_attachment_count() );
+		$attrs = $this->block_attrs( $result, $block_name );
+		$this->assertStringStartsWith(
+			$this->uploads_url(),
+			(string) $attrs['src']
+		);
+		$this->assertArrayNotHasKey( 'id', $attrs );
+		$this->assertStringContainsString(
+			'src="' . (string) $attrs['src'] . '"',
+			$result
+		);
+		$this->assertStringNotContainsString( $src, $result );
+	}
+
+	/**
+	 * Verifies that a core/video block whose ID is zero keeps that zero while
+	 * its src is sideloaded.
+	 */
+	public function test_video_block_with_zero_id_keeps_zero(): void {
+		// ARRANGE: A video block with a zero ID.
+		$src     = self::SOURCE . '/clip-zero-id.mp4';
+		$content = '<!-- wp:video {"id":0} -->' . "\n"
+			. '<figure class="wp-block-video">'
+			. '<video controls src="' . $src . '"></video></figure>' . "\n"
+			. '<!-- /wp:video -->';
+
+		// ACT: Run the full processing pipeline.
+		$result = (string) $this->processor->process_content( $content, self::SOURCE );
+
+		// ASSERT: The src is local and the zero is preserved.
+		$attrs = $this->block_attrs( $result, 'core/video' );
+		$this->assertStringStartsWith(
+			$this->uploads_url(),
+			(string) $attrs['src']
+		);
+		$this->assertSame( 0, $attrs['id'] );
+	}
+
+	/**
 	 * Returns the scheme://host[:port] origin of a URL.
 	 *
 	 * @param string $url URL to reduce to its origin.
@@ -585,17 +696,18 @@ class Content_Processor_Static_Media_Id_Remap_Test extends Integration_Test_Case
 	 * Builds a core/file block with two file anchors and a DOM anchor id.
 	 *
 	 * @param string $href    File url.
-	 * @param int    $id      Attachment id attr.
+	 * @param int|null $id      Attachment id attr, or null when absent.
 	 * @param string $file_id Anchor DOM id (the block's fileId).
 	 * @return string Block markup.
 	 */
-	private function file_block( string $href, int $id, string $file_id ): string {
-		return '<!-- wp:file ' . (string) wp_json_encode(
-			array(
-				'id'   => $id,
-				'href' => $href,
-			)
-		) . ' -->' . "\n"
+	private function file_block( string $href, ?int $id, string $file_id ): string {
+		$attrs = array( 'href' => $href );
+
+		if ( null !== $id ) {
+			$attrs['id'] = $id;
+		}
+
+		return '<!-- wp:file ' . (string) wp_json_encode( $attrs ) . ' -->' . "\n"
 			. '<div class="wp-block-file"><a id="' . $file_id . '" href="' . $href . '">document</a>'
 			. '<a href="' . $href . '" class="wp-block-file__button wp-element-button" download>Download</a></div>'
 			. "\n" . '<!-- /wp:file -->';
