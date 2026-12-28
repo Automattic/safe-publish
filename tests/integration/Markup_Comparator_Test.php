@@ -71,7 +71,12 @@ class Markup_Comparator_Test extends Integration_Test_Case {
 				'<!-- wp:paragraph {"p":"café"} -->'
 					. '<p>a</p><!-- /wp:paragraph -->',
 			),
-		);
+		),
+		'early-closing block delimiter' => array(
+			'<!-- wp:paragraph {"label":"a --> b"} --><p>Hi</p><!-- /wp:paragraph -->',
+			'<!-- wp:paragraph {"label":"a --> b"} --><p>Hi</p><!-- /wp:paragraph -->',
+		),
+	);
 	}
 
 	/**
@@ -111,7 +116,15 @@ class Markup_Comparator_Test extends Integration_Test_Case {
 				'<!-- wp:button {"url":"https://example.org/?a=1&amp;b=2"} -->'
 					. '<div></div><!-- /wp:button -->',
 			),
-			'self-closing tag in svg'    => array(
+			'raw comment close in block attribute' => array(
+			'<!-- wp:paragraph {"label":"a --> b"} --><p>Hi</p><!-- /wp:paragraph -->',
+			'<!-- wp:paragraph {"label":"a --\u003e b"} --><p>Hi</p><!-- /wp:paragraph -->',
+		),
+		'comment close variants in block attribute' => array(
+			'<!-- wp:paragraph {"label":"a --> b"} --><p>Hi</p><!-- /wp:paragraph -->',
+			'<!-- wp:paragraph {"label":"a --!> b"} --><p>Hi</p><!-- /wp:paragraph -->',
+		),
+		'self-closing tag in svg'    => array(
 				'<svg><a/><text>x</text></svg>',
 				'<svg><a><text>x</text></svg>',
 			),
