@@ -2147,12 +2147,14 @@ final class Diff_Renderer {
 	): string {
 		$by_key = array();
 		foreach ( $meta_array as $key => $value ) {
-			$by_key[ sanitize_text_field( (string) $key ) ] = $value;
+			$by_key[ wp_unslash( sanitize_text_field( (string) $key )  ) ] = $value;
 		}
 
 		$restricted = ! current_user_can( Permissions::manage_capability() );
 		$lines      = array();
 		foreach ( $comparable_keys as $key ) {
+			// WordPress unslashes the key on write, so match the stored form.
+			$key = wp_unslash( $key );
 			if ( ! array_key_exists( $key, $by_key ) ) {
 				continue;
 			}
