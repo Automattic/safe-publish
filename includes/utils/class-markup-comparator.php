@@ -69,6 +69,10 @@ final class Markup_Comparator {
 	 *                     token or holds one of the DIVERGENT_TAGS.
 	 */
 	public static function key( string $markup ): ?string {
+		if ( self::has_early_closing_block_delimiter( $markup ) ) {
+			return null;
+		}
+
 		if ( has_blocks( $markup ) ) {
 			$markup = serialize_blocks( parse_blocks( $markup ) );
 		}
@@ -116,6 +120,94 @@ final class Markup_Comparator {
 		}
 
 		return hash_final( $context );
+	}
+
+	/**
+	 * Whether a block delimiter closes inside its attribute JSON.
+	 *
+	 * On WordPress 7.1 and older, a raw --> or --!> inside an attribute
+	 * value ends the delimiter comment early, so parsing and
+	 * re-serializing would silently rewrite it to the escaped form.
+	 * Such markup must be compared byte-for-byte instead.
+	 *
+	 * @param string $markup Markup to inspect.
+	 * @return bool True when a delimiter closes inside its attributes.
+	 */
+	public static function has_early_closing_block_delimiter( string $markup ): bool {
+		return array() !== self::early_closing_block_delimiters( $markup );
+	}
+
+	/**
+	 * Marks early-closing block delimiters so parsing keeps them distinct.
+	 *
+	 * Replacing the early --> or --!> with an entity form lets the block
+	 * parser read the full attribute JSON while keeping the raw and
+	 * escaped forms, and the two terminators, distinguishable.
+	 *
+	 * @param string $markup Markup to mark.
+	 * @return string Markup with early terminators marked.
+	 */
+	public static function mark_early_closing_block_delimiters( string $markup ): string {
+		$delimiters = self::early_closing_block_delimiters( $markup );
+
+		foreach ( array_reverse( $delimiters ) as $delimiter ) {
+			$marked = '-->' === $delimiter['terminator'] ? '--&gt;' : '--!&gt;';
+			$markup = substr_replace(
+				$markup,
+				$marked,
+				$delimiter['offset'],
+				strlen( $delimiter['terminator'] )
+			);
+		}
+
+		return $markup;
+	}
+
+	/**
+	 * Finds block delimiters that close inside their attribute JSON.
+	 *
+	 * A delimiter whose first --> or --!> arrives before its attribute
+	 * JSON is complete has that terminator inside an attribute value.
+	 *
+	 * @param string $markup Markup to inspect.
+	 * @return array<int, array{offset: int, terminator: string}> Early terminators.
+	 */
+	private static function early_closing_block_delimiters( string $markup ): array {
+		$early  = array();
+		$offset = 0;
+		$length = strlen( $markup );
+
+		while ( $offset < $length && 1 === preg_match( '/<!--\s*\/?wp:[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_-]+)?/', $markup, $match, PREG_OFFSET_CAPTURE, $offset ) ) {
+			$after_name = $match[0][1] + strlen( $match[0][0] );
+
+			if ( 1 !== preg_match( '/--!?>/', $markup, $terminator, PREG_OFFSET_CAPTURE, $after_name ) ) {
+				break;
+			}
+
+			$end        = $terminator[0][1];
+			$json_start = strpos( $markup, '{', $after_name );
+
+			if ( false !== $json_start && $json_start < $end ) {
+				$json = trim( substr( $markup, $json_start, $end - $json_start ) );
+
+				if ( '/' === substr( $json, -1 ) ) {
+					$json = trim( substr( $json, 0, -1 ) );
+				}
+
+				json_decode( $json );
+
+				if ( JSON_ERROR_NONE !== json_last_error() ) {
+					$early[] = array(
+						'offset'     => $end,
+						'terminator' => $terminator[0][0],
+					);
+				}
+			}
+
+			$offset = $end + strlen( $terminator[0][0] );
+		}
+
+		return $early;
 	}
 
 	/**

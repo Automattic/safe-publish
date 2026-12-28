@@ -877,6 +877,10 @@ final class Diff_Renderer {
 			return trim( $html );
 		};
 
+		// Mark early-closing delimiters so parsing reads their full
+		// attributes without conflating raw and escaped forms.
+		$content = Markup_Comparator::mark_early_closing_block_delimiters( $content );
+
 		$blocks = array();
 		foreach ( parse_blocks( $content ) as $position => $block ) {
 			// An update writes saved markup, so the verdict reads that. A
@@ -1158,7 +1162,8 @@ final class Diff_Renderer {
 		// Canonicalize Gutenberg block formatting if present.
 		if ( false !== strpos( $html, '<!-- wp:' )
 			&& function_exists( 'parse_blocks' )
-			&& function_exists( 'serialize_blocks' ) ) {
+			&& function_exists( 'serialize_blocks' )
+			&& ! Markup_Comparator::has_early_closing_block_delimiter( $html ) ) {
 			$blocks = parse_blocks( $html );
 			if ( is_array( $blocks ) && ! empty( $blocks ) ) {
 				$html = serialize_blocks( $blocks );
