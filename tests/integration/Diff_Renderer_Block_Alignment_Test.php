@@ -206,7 +206,17 @@ class Diff_Renderer_Block_Alignment_Test extends Integration_Test_Case {
 					'removed: image(b.jpg)',
 				),
 			),
-			'line break in text'            => array(
+			'raw comment close in block attribute' => array(
+			'<!-- wp:paragraph {"label":"a --> b"} --><p>Hi</p><!-- /wp:paragraph -->',
+			'<!-- wp:paragraph {"label":"a --\u003e b"} --><p>Hi</p><!-- /wp:paragraph -->',
+			array( 'modified: paragraph(Hi) → paragraph(Hi)' ),
+		),
+		'comment close variants in block attribute' => array(
+			'<!-- wp:paragraph {"label":"a --> b"} --><p>Hi</p><!-- /wp:paragraph -->',
+			'<!-- wp:paragraph {"label":"a --!> b"} --><p>Hi</p><!-- /wp:paragraph -->',
+			array( 'modified: paragraph(Hi) → paragraph(Hi)' ),
+		),
+		'line break in text'            => array(
 				self::content( "One\ntwo" ),
 				self::content( 'One two' ),
 				array( 'unchanged: paragraph(One two)' ),
