@@ -30,7 +30,8 @@ vi.mock( '@wordpress/compose', async ( importOriginal ) => ( {
 // DataViews pulls in @wordpress/private-apis, which cannot unlock in the test
 // env. Stub it with a minimal renderer that exercises each field's render and
 // each row's eligible actions, the header, and the empty state, and captures
-// view/onChangeView so a test can drive a view change.
+// view/onChangeView so a test can drive a view change. Row checkboxes take
+// their name from the title field's value, as in DataViews.
 vi.mock( '@wordpress/dataviews', () => ( {
 	DataViews: ( {
 		data,
@@ -44,6 +45,7 @@ vi.mock( '@wordpress/dataviews', () => ( {
 		data: NeedsAttentionRow[];
 		fields: Array< {
 			id: string;
+			getValue?: ( arg: { item: NeedsAttentionRow } ) => string;
 			render?: ( arg: { item: NeedsAttentionRow } ) => JSX.Element;
 		} >;
 		actions?: Array< {
@@ -52,7 +54,7 @@ vi.mock( '@wordpress/dataviews', () => ( {
 			isPrimary?: boolean;
 			isEligible?: ( item: NeedsAttentionRow ) => boolean;
 		} >;
-		view: unknown;
+		view: { titleField?: string };
 		onChangeView: ( next: unknown ) => void;
 		header?: JSX.Element;
 		empty?: JSX.Element | false;
@@ -60,12 +62,19 @@ vi.mock( '@wordpress/dataviews', () => ( {
 		dv.view = view;
 		dv.onChangeView = onChangeView;
 		dv.actions = actions;
+		const titleField = fields.find(
+			( field ) => field.id === view.titleField
+		);
 		return (
 			<div>
 				{ header }
 				{ 0 === data.length && empty }
 				{ data.map( ( item ) => (
 					<div key={ item.row_id }>
+						<input
+							type="checkbox"
+							aria-label={ titleField?.getValue?.( { item } ) }
+						/>
 						{ fields.map( ( field ) => (
 							<span key={ field.id }>
 								{ field.render ? field.render( { item } ) : null }
@@ -454,6 +463,37 @@ describe( 'NeedsAttentionInbox', () => {
 		const title = await screen.findByTitle( 'Broken import' );
 		expect( title.tagName ).toBe( 'SPAN' );
 		expect( title.textContent ).toBe( 'Broken import' );
+	} );
+
+	it( 'Verifies that each row checkbox is named after the content its row shows', async () => {
+		// ARRANGE: A failure, a degradation, and a degradation whose affected
+		// post has no title, so its row shows the post ID instead.
+		const untitled = {
+			...DEGRADATION,
+			row_id: 'degradation:untitled',
+			affected_title: '',
+		};
+		mockListResponse( [ FAILURE, DEGRADATION, untitled ] );
+
+		// ACT: Render the inbox.
+		render(
+			<NeedsAttentionInbox
+				ajaxurl="https://example.com/wp-admin/admin-ajax.php"
+				nonce="test-nonce"
+				isActive
+			/>
+		);
+
+		// ASSERT: Each checkbox carries its own row's visible title.
+		await screen.findByText( 'Broken import' );
+		[
+			'Broken import',
+			'Primary Menu',
+			`#${ untitled.affected_post_id }`,
+		].forEach( ( title ) => {
+			const checkbox = screen.getByRole( 'checkbox', { name: title } );
+			expect( checkbox.parentElement ).toHaveTextContent( title );
+		} );
 	} );
 
 	it( 'Verifies that the resolvable badge sits outside the truncated detail', async () => {
