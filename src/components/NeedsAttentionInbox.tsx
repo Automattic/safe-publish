@@ -49,6 +49,15 @@ interface NeedsAttentionInboxProps {
 }
 
 /**
+ * Returns a row's title, as shown in the Content column.
+ *
+ * @param {NeedsAttentionRow} item Inbox row.
+ * @return {string} Row title.
+ */
+const contentTitle = ( item: NeedsAttentionRow ): string =>
+	'failure' === item.kind ? item.title : attentionIssueLabel( item );
+
+/**
  * Renders the Content column: The row's title, linked to the edit screen when a
  * live destination post exists (failed updates and degradations have one;
  * first-import failures do not).
@@ -57,8 +66,7 @@ interface NeedsAttentionInboxProps {
  * @return {JSX.Element} Rendered content cell.
  */
 const contentCell = ( item: NeedsAttentionRow ): JSX.Element => {
-	const title =
-		'failure' === item.kind ? item.title : attentionIssueLabel( item );
+	const title = contentTitle( item );
 	const editUrl =
 		'failure' === item.kind ? item.edit_url : item.affected_edit_url;
 
@@ -286,6 +294,8 @@ const NeedsAttentionInbox = ( {
 			id: 'content',
 			label: __( 'Content', 'safe-publish' ),
 			enableSorting: false,
+			// DataViews names each row's selection checkbox after this value.
+			getValue: ( { item } ) => contentTitle( item ),
 			render: ( { item } ) => contentCell( item ),
 		},
 		{
