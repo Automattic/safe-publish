@@ -24,6 +24,60 @@ use WP_Term;
 class Meta_Terms_Manager_Test extends Integration_Test_Case {
 
 	/**
+	 * Verifies that a key registered as multi-value keeps one row per value
+	 * through update_meta() and restore_meta(), and that an empty list clears it.
+	 */
+	public function test_update_meta_multi_value_key_writes_one_row_per_value(): void {
+		register_post_meta(
+			'post',
+			'sp_multi_value',
+			array(
+				'single'       => false,
+				'type'         => 'string',
+				'show_in_rest' => true,
+			)
+		);
+
+		try {
+			add_post_meta( $this->post_id, 'sp_multi_value', 'stale' );
+
+			$result = $this->manager->update_meta(
+				$this->post_id,
+				array( 'sp_multi_value' => array( 'a', 'b' ) )
+			);
+
+			$this->assertTrue( $result );
+			$this->assertSame(
+				array( 'a', 'b' ),
+				get_post_meta( $this->post_id, 'sp_multi_value', false )
+			);
+
+			$failed = $this->manager->restore_meta(
+				$this->post_id,
+				array( 'sp_multi_value' => array( 'x', 'y' ) )
+			);
+
+			$this->assertSame( array(), $failed );
+			$this->assertSame(
+				array( 'x', 'y' ),
+				get_post_meta( $this->post_id, 'sp_multi_value', false )
+			);
+
+			$this->manager->update_meta(
+				$this->post_id,
+				array( 'sp_multi_value' => array() )
+			);
+
+			$this->assertSame(
+				array(),
+				get_post_meta( $this->post_id, 'sp_multi_value', false )
+			);
+		} finally {
+			unregister_post_meta( 'post', 'sp_multi_value' );
+		}
+	}
+
+	/**
 	 * System under test.
 	 *
 	 * @var Meta_Terms_Manager
