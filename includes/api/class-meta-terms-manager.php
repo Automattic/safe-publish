@@ -43,6 +43,51 @@ final class Meta_Terms_Manager {
 	private const PARENT_PENDING = -1;
 
 	/**
+	 * Whether a meta key is registered as multi-value for a post.
+	 *
+	 * Only a destination registration with `single => false` distinguishes a
+	 * list of meta rows from one array-valued row, so unregistered keys keep
+	 * the existing single-row behavior.
+	 */
+	public static function is_multi_value_meta_key( int $post_id, string $key ): bool {
+		$registered = get_registered_meta_keys( 'post', (string) get_post_type( $post_id ) );
+
+		return isset( $registered[ $key ] ) && false === ( $registered[ $key ]['single'] ?? true );
+	}
+
+	/**
+	 * Replace a multi-value meta key's rows with the given values.
+	 *
+	 * @param mixed[] $values Row values, in order.
+	 */
+	private static function write_multi_value_meta( int $post_id, string $key, array $values ): bool {
+		delete_post_meta( $post_id, $key );
+
+		foreach ( $values as $value ) {
+			if ( false === add_post_meta( $post_id, $key, wp_slash( $value ) ) ) {
+				return false;
+			}
+		}
+
+		$stored_key = (string) wp_unslash( $key );
+		$stored     = get_post_meta( $post_id, $stored_key, false );
+
+		if ( count( $stored ) !== count( $values ) ) {
+			return false;
+		}
+
+		foreach ( array_values( $values ) as $index => $value ) {
+			$sanitized = sanitize_meta( $stored_key, $value, 'post', (string) get_post_type( $post_id ) );
+
+			if ( ! self::holds_value( $stored[ $index ], $value ) && ! self::holds_value( $stored[ $index ], $sanitized ) ) {
+				return false;
+			}
+		}
+
+		return true;
+	}
+
+	/**
 	 * Meta key prefixes reserved for this plugin's own import state.
 	 *
 	 * A source value under one would overwrite that state, such as an imported
@@ -190,7 +235,11 @@ final class Meta_Terms_Manager {
 		$stored_key = (string) wp_unslash( $key );
 
 		try {
-			// Slashed only for the write: The compare below reads the stored
+			if ( is_array( $meta_value ) && self::is_multi_value_meta_key( $post_id, $stored_key ) ) {
+			return self::write_multi_value_meta( $post_id, $key, $meta_value );
+		}
+
+		// Slashed only for the write: The compare below reads the stored
 			// value back unslashed.
 			$result = update_post_meta(
 				$post_id,
@@ -304,7 +353,11 @@ final class Meta_Terms_Manager {
 				} elseif (
 					get_post_meta( $post_id, $stored_key, true ) !== $value
 				) {
-					update_post_meta( $post_id, $key, wp_slash( $value ) );
+					if ( is_array( $value ) && self::is_multi_value_meta_key( $post_id, $stored_key ) ) {
+				self::write_multi_value_meta( $post_id, $key, $value );
+			} else {
+				update_post_meta( $post_id, $key, wp_slash( $value ) );
+			}
 				}
 			} catch ( Throwable $error ) {
 				// A hook can refuse the previous value too, such as a sanitizer
