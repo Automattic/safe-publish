@@ -2939,7 +2939,10 @@ class Post_Import_Service {
 		// Each is read unslashed, as the write stores it, and kept as sent, as
 		// the restore's own writes unslash it the same way.
 		foreach ( Meta_Terms_Manager::importable_meta_keys( $meta ) as $key ) {
-			$snapshot['custom_meta'][ $key ] = get_post_meta(
+			$snapshot['custom_meta'][ $key ] = Meta_Terms_Manager::is_multi_value_meta_key(
+				$post_id,
+				(string) wp_unslash( $key )
+			) ? get_post_meta( $post_id, (string) wp_unslash( $key ), false ) : get_post_meta(
 				$post_id,
 				(string) wp_unslash( $key ),
 				true
