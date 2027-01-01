@@ -18,10 +18,11 @@ use WP_Error;
 use WP_HTML_Tag_Processor;
 
 /**
- * Exercises the core/cover, core/file, and core/media-text handlers via the
- * public process_content() entry point, asserting that each block's sideloaded
- * media URL, attachment-ID attr, and wp-image class point at the destination
- * attachment. An ID that is absent or zero at the source is kept, and
+ * Exercises the core/cover, core/file, core/media-text, core/video, and
+ * core/audio handlers via the public process_content() entry point, asserting
+ * that each block's sideloaded media URL and attachment-ID attr point at the
+ * destination attachment, as does any wp-image class.
+ * An ID that is absent or zero at the source is kept, and
  * third-party and failed imports leave the ID untouched.
  */
 class Content_Processor_Static_Media_Id_Remap_Test extends Integration_Test_Case {
