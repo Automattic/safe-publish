@@ -18,10 +18,11 @@ use WP_Error;
 use WP_HTML_Tag_Processor;
 
 /**
- * Exercises the core/cover, core/file, and core/media-text handlers via the
- * public process_content() entry point, asserting that each block's sideloaded
- * media URL, attachment-ID attr, and wp-image class point at the destination
- * attachment. An ID that is absent or zero at the source is kept, and
+ * Exercises the core/cover, core/file, core/media-text, core/video, and
+ * core/audio handlers via the public process_content() entry point, asserting
+ * that each block's sideloaded media URL and attachment-ID attr point at the
+ * destination attachment, as does any wp-image class.
+ * An ID that is absent or zero at the source is kept, and
  * third-party and failed imports leave the ID untouched.
  */
 class Content_Processor_Static_Media_Id_Remap_Test extends Integration_Test_Case {
@@ -358,6 +359,169 @@ class Content_Processor_Static_Media_Id_Remap_Test extends Integration_Test_Case
 	}
 
 	/**
+	 * Verifies that a core/video block, whose src the editor stores in the
+	 * markup rather than the block comment, has its id repointed at the
+	 * sideloaded attachment without gaining a src attr.
+	 */
+	public function test_remaps_video_id_from_markup_src(): void {
+		// ARRANGE: A video block with the source id in the comment and the
+		// source src in the markup only, as the editor saves it.
+		$source_id = 900013;
+		$src       = self::SOURCE . '/movie.mp4';
+		$content   = $this->av_block( 'video', $src, $source_id );
+		$before    = $this->get_attachment_count();
+
+		// ACT: Run the full processing pipeline.
+		$result = (string) $this->processor->process_content( $content, self::SOURCE );
+
+		// ASSERT: One attachment; id and markup src both point at it.
+		$this->assertSame( $before + 1, $this->get_attachment_count() );
+		$attrs   = $this->block_attrs( $result, 'core/video' );
+		$new_src = $this->first_media_src( $result );
+		$this->assertStringStartsWith( $this->uploads_url(), $new_src );
+		$this->assertSame(
+			$this->media_importer->get_attachment_id_from_url( $new_src ),
+			$attrs['id']
+		);
+		$this->assertNotSame( $source_id, $attrs['id'] );
+		$this->assertStringNotContainsString( $src, $result );
+		// src is HTML-sourced; the handler must not fabricate it as an attr.
+		$this->assertArrayNotHasKey( 'src', $attrs );
+		$this->assertSame( array(), $this->processor->get_failed_media() );
+	}
+
+	/**
+	 * Verifies that a core/audio block, whose src the editor stores in the
+	 * markup rather than the block comment, has its id repointed at the
+	 * sideloaded attachment without gaining a src attr.
+	 */
+	public function test_remaps_audio_id_from_markup_src(): void {
+		// ARRANGE: An audio block as the editor saves it. The mp4 fixture
+		// stands in for the audio file; the handler keys off the audio
+		// element, not the extension.
+		$source_id = 900014;
+		$src       = self::SOURCE . '/episode.mp4';
+		$content   = $this->av_block( 'audio', $src, $source_id );
+		$before    = $this->get_attachment_count();
+
+		// ACT: Run the full processing pipeline.
+		$result = (string) $this->processor->process_content( $content, self::SOURCE );
+
+		// ASSERT: One attachment; id and markup src both point at it.
+		$this->assertSame( $before + 1, $this->get_attachment_count() );
+		$attrs   = $this->block_attrs( $result, 'core/audio' );
+		$new_src = $this->first_media_src( $result );
+		$this->assertStringStartsWith( $this->uploads_url(), $new_src );
+		$this->assertSame(
+			$this->media_importer->get_attachment_id_from_url( $new_src ),
+			$attrs['id']
+		);
+		$this->assertNotSame( $source_id, $attrs['id'] );
+		$this->assertStringNotContainsString( $src, $result );
+		$this->assertArrayNotHasKey( 'src', $attrs );
+		$this->assertSame( array(), $this->processor->get_failed_media() );
+	}
+
+	/**
+	 * Provides video id attrs that name no attachment.
+	 *
+	 * @return array<string, array{int|null}>
+	 */
+	public static function absent_video_id_provider(): array {
+		return array(
+			'inserted by URL' => array( null ),
+			'zero id'         => array( 0 ),
+		);
+	}
+
+	/**
+	 * Verifies that a core/video block whose id names no attachment has its
+	 * src sideloaded but keeps that id, rather than gaining the imported
+	 * attachment's id.
+	 *
+	 * @dataProvider absent_video_id_provider
+	 * @param int|null $id Source id attr, or null when absent.
+	 */
+	public function test_video_keeps_id_that_names_no_attachment( ?int $id ): void {
+		// ARRANGE: A video block inserted by URL, with no attachment id.
+		$src     = self::SOURCE . '/movie-by-url.mp4';
+		$content = $this->av_block( 'video', $src, $id );
+		$before  = $this->get_attachment_count();
+
+		// ACT: Run the full processing pipeline.
+		$result = (string) $this->processor->process_content( $content, self::SOURCE );
+
+		// ASSERT: The src is imported and local, and the id is unchanged.
+		$this->assertSame( $before + 1, $this->get_attachment_count() );
+		$attrs = $this->block_attrs( $result, 'core/video' );
+		$this->assertStringStartsWith(
+			$this->uploads_url(),
+			$this->first_media_src( $result )
+		);
+		$this->assertSame( $id, $attrs['id'] ?? null );
+		$this->assertArrayNotHasKey( 'src', $attrs );
+	}
+
+	/**
+	 * Verifies that a third-party video is left untouched: No attachment is
+	 * created, and the id and markup src are unchanged.
+	 */
+	public function test_leaves_third_party_video_untouched(): void {
+		// ARRANGE: A video block whose src lives on a third-party domain.
+		$source_id = 900015;
+		$src       = self::THIRD_PARTY . '/movie.mp4';
+		$content   = $this->av_block( 'video', $src, $source_id );
+		$before    = $this->get_attachment_count();
+
+		// ACT: Run the full processing pipeline.
+		$result = (string) $this->processor->process_content( $content, self::SOURCE );
+
+		// ASSERT: No import, and the id and src are preserved verbatim.
+		$this->assertSame( $before, $this->get_attachment_count() );
+		$attrs = $this->block_attrs( $result, 'core/video' );
+		$this->assertSame( $source_id, $attrs['id'] );
+		$this->assertSame( $src, $this->first_media_src( $result ) );
+		$this->assertArrayNotHasKey( 'src', $attrs );
+		$this->assertSame( array(), $this->processor->get_failed_media() );
+	}
+
+	/**
+	 * Verifies that a failed video import leaves the id untouched and records
+	 * the source src as a media failure rather than writing a bogus
+	 * attachment id.
+	 */
+	public function test_failed_video_import_leaves_id_untouched(): void {
+		// ARRANGE: A video block whose src is forced to fail on download.
+		$source_id = 900016;
+		$src       = self::SOURCE . '/broken.mp4';
+		$content   = $this->av_block( 'video', $src, $source_id );
+
+		$fail = static function ( $preempt, array $args, string $url ) use ( $src ) {
+			unset( $args );
+			return $url === $src
+				? new WP_Error( 'http_request_failed', 'forced failure for test' )
+				: $preempt;
+		};
+		add_filter( 'pre_http_request', $fail, 5, 3 );
+		$before = $this->get_attachment_count();
+
+		try {
+			// ACT: Run the full processing pipeline.
+			$result = (string) $this->processor->process_content( $content, self::SOURCE );
+		} finally {
+			remove_filter( 'pre_http_request', $fail, 5 );
+		}
+
+		// ASSERT: No attachment; id preserved; the source src is a recorded failure.
+		$this->assertSame( $before, $this->get_attachment_count() );
+		$attrs = $this->block_attrs( $result, 'core/video' );
+		$this->assertSame( $source_id, $attrs['id'] );
+		$failed = $this->processor->get_failed_media();
+		$this->assertArrayHasKey( $src, $failed );
+		$this->assertSame( 'core/video', $failed[ $src ] );
+	}
+
+	/**
 	 * Verifies that a third-party cover background is left untouched: No
 	 * attachment is created, and the id and url are unchanged.
 	 */
@@ -637,6 +801,26 @@ class Content_Processor_Static_Media_Id_Remap_Test extends Integration_Test_Case
 	}
 
 	/**
+	 * Builds a core/video or core/audio block as the editor saves it: The id
+	 * in the block comment and the src in the markup only.
+	 *
+	 * @param string   $type Media block type ('video' or 'audio').
+	 * @param string   $src  Media src, stored in the markup only.
+	 * @param int|null $id   Attachment id attr, or null when absent.
+	 * @return string Block markup.
+	 */
+	private function av_block( string $type, string $src, ?int $id ): string {
+		$attrs = null === $id
+			? ''
+			: ' ' . (string) wp_json_encode( array( 'id' => $id ) );
+
+		return '<!-- wp:' . $type . $attrs . ' -->' . "\n"
+			. '<figure class="wp-block-' . $type . '"><' . $type
+			. ' controls src="' . $src . '"></' . $type . '></figure>' . "\n"
+			. '<!-- /wp:' . $type . ' -->';
+	}
+
+	/**
 	 * Returns the attrs of the first block matching the given name.
 	 *
 	 * @param string $content    Serialized block content.
@@ -677,7 +861,7 @@ class Content_Processor_Static_Media_Id_Remap_Test extends Integration_Test_Case
 	}
 
 	/**
-	 * Returns the src of the first img or video in the given content.
+	 * Returns the src of the first img, video, or audio in the given content.
 	 *
 	 * @param string $content Serialized block content.
 	 * @return string The media src, or '' when none is present.
@@ -685,7 +869,7 @@ class Content_Processor_Static_Media_Id_Remap_Test extends Integration_Test_Case
 	private function first_media_src( string $content ): string {
 		$processor = new WP_HTML_Tag_Processor( $content );
 		while ( $processor->next_tag() ) {
-			if ( ! in_array( $processor->get_tag(), array( 'IMG', 'VIDEO' ), true ) ) {
+			if ( ! in_array( $processor->get_tag(), array( 'IMG', 'VIDEO', 'AUDIO' ), true ) ) {
 				continue;
 			}
 
