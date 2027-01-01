@@ -1131,9 +1131,11 @@ class Content_Processor {
 				$block = $this->process_media_block(
 					$block,
 					$source_site_url,
-					self::string_attr( $block, 'src' ),
+					$this->extract_media_element_src( $block ),
 					'src',
-					'id'
+					'id',
+					false,
+					true
 				);
 				break;
 
@@ -1415,16 +1417,21 @@ class Content_Processor {
 	 *
 	 * When the block's save() derives a wp-image class from the ID, the class
 	 * is repointed with it. An ID that is absent or zero at the source is kept
-	 * as is: For an image, the editor would expect a class the markup lacks.
+	 * as is for those blocks, and for remap-only blocks such as video and
+	 * audio: Adding one would give a block an attachment ID it never had.
 	 *
 	 * @param array       $block           Block data.
 	 * @param string      $source_site_url Source site URL.
 	 * @param string      $media_url       Source media URL to import.
 	 * @param string|null $url_attr        Attr to set to the local URL, or null
-	 *                                     when the block stores no URL attr.
+	 *                                     when the block stores no URL attr. An absent attr stays
+	 *                                     absent, as some blocks store their URL only
+	 *                                     in markup.
 	 * @param string      $id_attr         Attr to set to the attachment ID.
 	 * @param bool        $id_in_class     Whether save() derives an image's
 	 *                                     wp-image class from the ID attr.
+	 * @param bool        $remap_only      Whether to only remap an existing ID,
+	 *                                     leaving an absent or zero ID as is.
 	 * @return array Processed block.
 	 */
 	private function process_media_block(
@@ -1433,7 +1440,8 @@ class Content_Processor {
 		string $media_url,
 		?string $url_attr,
 		string $id_attr,
-		bool $id_in_class = false
+		bool $id_in_class = false,
+		bool $remap_only = false
 	): array {
 		if ( '' === $media_url ) {
 			return $this->process_block_inner_html( $block, $source_site_url );
@@ -1475,10 +1483,13 @@ class Content_Processor {
 			$new_url
 		);
 
-		if ( null !== $url_attr ) {
+		if ( null !== $url_attr && isset( $block['attrs'][ $url_attr ] ) ) {
 			$block['attrs'][ $url_attr ] = $new_url;
 		}
-		if ( ! $id_in_class || 0 !== ( $block['attrs'][ $id_attr ] ?? 0 ) ) {
+		if (
+			( ! $id_in_class && ! $remap_only )
+			|| 0 !== ( $block['attrs'][ $id_attr ] ?? 0 )
+		) {
 			$block['attrs'][ $id_attr ] = $attachment_id;
 		}
 
@@ -1585,6 +1596,48 @@ class Content_Processor {
 		}
 
 		return '';
+	}
+
+	/**
+	 * Returns a core/video or core/audio block's media src.
+	 * The editor stores src in the saved markup, not in the block comment,
+	 * so the comment attr is only present on blocks created outside the
+	 * editor. A nested source element is accepted for markup that carries
+	 * the URL there instead of on the media element itself.
+	 *
+	 * @param array $block Block data.
+	 * @return string Media src, or '' when none is present.
+	 */
+	private function extract_media_element_src( array $block ): string {
+		$src_attr = self::string_attr( $block, 'src' );
+		if ( '' !== $src_attr ) {
+			return $src_attr;
+		}
+
+		$html = $block['innerHTML'] ?? '';
+		if ( ! is_string( $html ) || '' === $html ) {
+			return '';
+		}
+
+		$tag_name   = 'core/audio' === $block['blockName'] ? 'AUDIO' : 'VIDEO';
+		$processor  = new WP_HTML_Tag_Processor( $html );
+		$source_src = '';
+
+		while ( $processor->next_tag() ) {
+			if ( $tag_name === $processor->get_tag() ) {
+				$src = $processor->get_attribute( 'src' );
+				if ( is_string( $src ) && '' !== $src ) {
+					return $src;
+				}
+			} elseif ( 'SOURCE' === $processor->get_tag() && '' === $source_src ) {
+				$src = $processor->get_attribute( 'src' );
+				if ( is_string( $src ) ) {
+					$source_src = $src;
+				}
+			}
+		}
+
+		return $source_src;
 	}
 
 	/**
